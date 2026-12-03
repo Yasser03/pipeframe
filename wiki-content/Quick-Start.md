@@ -136,11 +136,37 @@ df >> arrange('department', '-salary')
 result = (df
     >> group_by('department')
     >> summarize(
-       avg_salary='mean(salary)',
+        avg_salary='mean(salary)',
         count='count()',
         total='sum(salary)'
     )
 )
+```
+
+### Calculations Within Groups
+
+After `group_by`, `define` and `filter` work within each group:
+
+```python
+result = (df
+    >> group_by('department')
+    >> define(
+        vs_avg='salary - mean(salary)',      # compared with the department average
+        rank='min_rank(desc(salary))',       # 1 = best paid in the department
+    )
+    >> filter('rank <= 3')                   # top three per department
+    >> ungroup()
+)
+```
+
+Window functions such as `lag`, `cumsum`, `pct_change` and `rolling_mean` are
+listed in the [API Reference](API-Reference#window-functions).
+
+### Joining Tables
+
+```python
+orders >> left_join(customers, by='customer_id')    # add customer columns
+customers >> anti_join(orders, by='customer_id')    # customers who never ordered
 ```
 
 ## Complete Example

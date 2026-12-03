@@ -9,6 +9,7 @@ Complete reference for all PipeFrame functions and classes.
 - [Data Filtering](#data-filtering)
 - [Data Transformation](#data-transformation)
 - [Grouping & Aggregation](#grouping--aggregation)
+- [Window Functions](#window-functions)
 - [Joining & Combining](#joining--combining)
 - [Sorting & Ordering](#sorting--ordering)
 - [Reshaping](#reshaping)
@@ -169,6 +170,15 @@ df >> drop(*columns)
 ```python
 df >> drop('temp_column')
 df >> drop('col1', 'col2', 'col3')
+df >> drop(starts_with('tmp_'))
+```
+
+### pull()
+
+Extract one column as a Series.
+
+```python
+df >> pull(column=-1)   # a name or a position; the last column by default
 ```
 
 ### rename()
@@ -176,16 +186,16 @@ df >> drop('col1', 'col2', 'col3')
 Rename columns.
 
 ```python
-df >> rename(mapper, **kwargs)
+df >> rename(mapping=None, **kwargs)
 ```
 
 **Examples:**
 ```python
-# Using dict
+# Using a dict: {old: new}
 df >> rename({'old_name': 'new_name'})
 
-# Using kwargs
-df >> rename(old_name='new_name')
+# Using keywords: new='old', as in dplyr
+df >> rename(new_name='old_name')
 ```
 
 ---
@@ -204,6 +214,15 @@ df >> group_by(*columns)
 ```python
 df >> group_by('department')
 df >> group_by('department', 'location')
+```
+
+Grouped data keeps its grouping through `define`, `filter`, `arrange` and
+`select`, as in dplyr, so aggregates and [window functions](#window-functions)
+work within each group:
+
+```python
+df >> group_by('department') >> filter('salary == max(salary)')   # top earner per department
+df >> group_by('department') >> define(share='salary / sum(salary)')
 ```
 
 ### summarize() / summarise()
@@ -225,7 +244,10 @@ grouped_df >> summarise(**kwargs)  # British spelling
 - `min(column)`: Minimum
 - `max(column)`: Maximum
 - `std(column)`: Standard deviation
-- `nunique(column)`: Count unique values
+- `nunique(column)` / `n_distinct(column)`: Count unique values
+- `median`, `var`, `quantile(column, q)`, `first`, `last`, ...
+
+Aggregates can be combined: `'sum(price * qty)'`, `'max(x) - min(x)'`.
 
 **Examples:**
 ```python
@@ -244,7 +266,7 @@ result = (df
 Count observations.
 
 ```python
-df >> count(*columns)
+df >> count(*columns, name='n', sort=False, wt=None)
 ```
 
 **Examples:**
@@ -254,7 +276,41 @@ df >> count()
 
 # Count by group
 df >> count('department')
-df >> count('department', 'location')
+df >> count('department', 'location', sort=True)   # largest counts first
+
+# Sum a column instead of counting rows
+df >> count('department', wt='salary')
+```
+
+---
+
+## Window Functions
+
+Inside `define` and `filter` expressions, one value per row, computed within each
+group after `group_by` (or over the whole frame):
+
+| Function | Result |
+|----------|--------|
+| `lag(x, n=1)`, `lead(x, n=1)` | value `n` rows earlier / later |
+| `diff(x)`, `pct_change(x)` | change since the previous row |
+| `cumsum`, `cumprod`, `cummin`, `cummax`, `cummean` | running totals |
+| `row_number()`, `min_rank(x)`, `dense_rank(x)`, `percent_rank(x)`, `cume_dist(x)`, `ntile(x, n)` | ranking; `desc(x)` ranks largest first |
+| `rolling_mean(x, window)`, `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` | moving windows |
+| `coalesce(x, y, ...)` | first non-missing value |
+
+Aggregates such as `mean(x)` or `n()` are repeated on every row of the group.
+
+```python
+(sales
+    >> arrange('date')
+    >> group_by('store')
+    >> define(
+        prev='lag(revenue)',
+        growth='pct_change(revenue)',
+        running='cumsum(revenue)',
+        week_avg='rolling_mean(revenue, 7, min_periods=1)',
+        best='min_rank(desc(revenue))',
+    ))
 ```
 
 ---
@@ -266,7 +322,7 @@ df >> count('department', 'location')
 Left outer join.
 
 ```python
-df >> left_join(right, on=None, left_on=None, right_on=None)
+df >> left_join(y, by=None, *, left_on=None, right_on=None, suffix=('_x', '_y'), validate=None)
 ```
 
 ### right_join()
@@ -274,7 +330,7 @@ df >> left_join(right, on=None, left_on=None, right_on=None)
 Right outer join.
 
 ```python
-df >> right_join(right, on=None, left_on=None, right_on=None)
+df >> right_join(y, by=None, *, left_on=None, right_on=None, suffix=('_x', '_y'), validate=None)
 ```
 
 ### inner_join()
@@ -282,7 +338,7 @@ df >> right_join(right, on=None, left_on=None, right_on=None)
 Inner join.
 
 ```python
-df >> inner_join(right, on=None, left_on=None, right_on=None)
+df >> inner_join(y, by=None, *, left_on=None, right_on=None, suffix=('_x', '_y'), validate=None)
 ```
 
 ### full_join()
@@ -290,20 +346,41 @@ df >> inner_join(right, on=None, left_on=None, right_on=None)
 Full outer join.
 
 ```python
-df >> full_join(right, on=None, left_on=None, right_on=None)
+df >> full_join(y, by=None, *, left_on=None, right_on=None, suffix=('_x', '_y'), validate=None)
 ```
+
+`by` is a column name, a list of names, or a `{x_name: y_name}` dict; `on` is an
+alias. Without `by`, the columns the tables share are used. The key columns appear once.
 
 **Examples:**
 ```python
 # Join on common column
-result = orders >> left_join(customers, on='customer_id')
+result = orders >> left_join(customers, by='customer_id')
 
 # Join on different column names
-result = orders >> left_join(
-    customers,
-    left_on='cust_id',
-    right_on='id'
-)
+result = orders >> left_join(customers, by={'cust_id': 'id'})
+result = orders >> left_join(customers, left_on='cust_id', right_on='id')
+
+# Eager form
+result = left_join(orders, customers, by='customer_id')
+```
+
+### semi_join() / anti_join()
+
+Keep the rows of `x` that have (`semi_join`) or don't have (`anti_join`) a match
+in `y`. No columns are added and rows are never duplicated.
+
+```python
+customers >> semi_join(orders, by='customer_id')   # customers who ordered
+customers >> anti_join(orders, by='customer_id')   # customers who never did
+```
+
+### cross_join()
+
+Every combination of the rows of both tables.
+
+```python
+sizes >> cross_join(colours)
 ```
 
 ### bind_rows()
@@ -311,7 +388,7 @@ result = orders >> left_join(
 Concatenate DataFrames vertically.
 
 ```python
-df >> bind_rows(other)
+df >> bind_rows(*others, id=None)   # id='source' numbers the tables 1, 2, ...
 ```
 
 ### bind_cols()
@@ -319,7 +396,7 @@ df >> bind_rows(other)
 Concatenate DataFrames horizontally.
 
 ```python
-df >> bind_cols(other)
+df >> bind_cols(*others)   # rows matched by position
 ```
 
 ---
@@ -416,7 +493,7 @@ df >> tail(n=5)
 Random sample of rows.
 
 ```python
-df >> sample(n=None, frac=None)
+df >> sample(n=None, frac=None, *, replace=False, weights=None, random_state=None)
 ```
 
 **Examples:**
@@ -424,8 +501,11 @@ df >> sample(n=None, frac=None)
 # Sample 10 rows
 df >> sample(n=10)
 
-# Sample 10% of rows
-df >> sample(frac=0.1)
+# Sample 10% of rows, reproducibly
+df >> sample(frac=0.1, random_state=0)
+
+# Two rows from every group
+df >> group_by('department') >> sample(n=2)
 ```
 
 ### distinct()
@@ -450,7 +530,7 @@ df >> distinct('customer_id', 'date')
 Drop rows with missing values.
 
 ```python
-df >> drop_na(*columns)
+df >> drop_na(*columns, how='any')
 ```
 
 **Examples:**
@@ -467,16 +547,29 @@ df >> drop_na('critical_column')
 Fill missing values.
 
 ```python
-df >> fill_na(value, **kwargs)
+df >> fill_na(value, **kwargs)   # alias: replace_na
 ```
 
 **Examples:**
 ```python
-# Fill all NAs with 0
+# Fill missing numbers with 0 (text columns are left alone)
 df >> fill_na(0)
 
 # Fill specific columns
 df >> fill_na(age=0, salary=50000)
+```
+
+### fill()
+
+Carry the previous (or next) known value into gaps, within groups.
+
+```python
+df >> fill(*columns, direction='down')   # 'down', 'up', 'downup' or 'updown'
+```
+
+**Example:**
+```python
+readings >> arrange('time') >> group_by('sensor') >> fill('temp')
 ```
 
 ### peek()
@@ -484,7 +577,7 @@ df >> fill_na(age=0, salary=50000)
 View intermediate results (for debugging).
 
 ```python
-df >> peek(n=5)
+df >> peek(arg=None, n=5, where='head')   # arg: a message or a row count
 ```
 
 **Example:**
@@ -530,7 +623,7 @@ df >> select(contains('amount'))
 Select columns matching regex pattern.
 
 ```python
-df >> select(matches(r'\\d{4}'))  # Columns with 4 digits
+df >> select(matches(r'\d{4}'))  # Columns with 4 digits
 ```
 
 ---

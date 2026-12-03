@@ -1,6 +1,6 @@
 # PipeFrame API Reference
 
-**Version:** 0.2.0
+**Version:** 0.3.0 (unreleased)
 
 Complete API documentation for PipeFrame - the modern, intuitive data manipulation library for Python.
 
@@ -25,18 +25,33 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [group_by()](#group_by)
    - [summarize()](#summarize)
    - [ungroup()](#ungroup)
-4. [Reshape Operations](#reshape-operations)
+   - [Grouped verbs](#grouped-verbs)
+4. [Expression Functions](#expression-functions)
+   - [Aggregates](#aggregates)
+   - [Window functions](#window-functions)
+   - [Operators](#operators)
+5. [Joins](#joins)
+   - [Mutating joins](#mutating-joins)
+   - [Filtering joins](#filtering-joins)
+   - [cross_join()](#cross_join)
+   - [bind_rows() and bind_cols()](#bind_rows-and-bind_cols)
+6. [Rows, Columns and Missing Values](#rows-columns-and-missing-values)
+   - [count()](#count)
+   - [drop() and pull()](#drop-and-pull)
+   - [sample()](#sample)
+   - [drop_na(), fill_na() and fill()](#drop_na-fill_na-and-fill)
+7. [Reshape Operations](#reshape-operations)
    - [pivot_longer()](#pivot_longer)
    - [pivot_wider()](#pivot_wider)
    - [melt()](#melt)
    - [separate()](#separate)
    - [unite()](#unite)
-5. [Conditional Functions](#conditional-functions)
+8. [Conditional Functions](#conditional-functions)
    - [if_else()](#if_else)
    - [case_when()](#case_when)
-6. [Column Selection Helpers](#column-selection-helpers)
-7. [I/O Operations](#io-operations)
-8. [Utility Functions](#utility-functions)
+9. [Column Selection Helpers](#column-selection-helpers)
+10. [I/O Operations](#io-operations)
+11. [Utility Functions](#utility-functions)
 
 ---
 
@@ -228,7 +243,15 @@ s = Series([10, 20, 30], index=['x', 'y', 'z'], name='values')
 
 ### GroupBy
 
-Grouped data structure for split-apply-combine operations.
+Grouped data structure for split-apply-combine operations. It prints with a
+`# Groups: dept [3]` header and keeps its grouping through `define`, `filter`,
+`arrange`, `select`, `drop`, `drop_na`, `fill_na` and `fill`
+(see [Grouped verbs](#grouped-verbs)).
+
+#### Properties
+
+**`group_columns`**
+- The grouping columns, as a list
 
 #### Methods
 
@@ -296,12 +319,14 @@ df >> filter('age > @min_age & city in @cities')
 ```
 
 **Notes:**
-- Expressions are validated, then evaluated with pandas `eval()` rules.
-  Expressions that pandas cannot evaluate run in Python with the same allow-list.
-  Examples are `np`/`pd` calls and string concatenation.
+- Expressions are validated, then evaluated by PipeFrame with pandas' rules
+  (see [Operators](#operators)).
 - Supports all pandas comparison operators: `>`, `<`, `>=`, `<=`, `==`, `!=`
-- Use `&` for AND, `|` for OR, `~` for NOT
-- Parentheses group conditions
+- Use `&` / `and` for AND, `|` / `or` for OR, `~` / `not` for NOT
+- `&` and `|` bind more loosely than comparisons: `'a > 1 & b < 2'` is `(a > 1) & (b < 2)`
+- Aggregates compare each row with its group after `group_by`:
+  `df >> group_by('dept') >> filter('salary > mean(salary)')`
+- `where()` is an alias
 
 ---
 
@@ -310,7 +335,7 @@ df >> filter('age > @min_age & city in @cities')
 Create or modify columns.
 
 ```python
-define(**columns) -> Callable
+define(**columns) -> Verb
 ```
 
 **Parameters:**
@@ -319,7 +344,7 @@ define(**columns) -> Callable
   - Values can be string expressions or callable functions
 
 **Returns:**
-- `Callable` : Function that adds/modifies columns in a DataFrame
+- `Verb` : a step that adds/modifies columns in a DataFrame
 
 **Examples:**
 
@@ -351,9 +376,16 @@ df >> define(
     category=lambda df: df['value'].apply(lambda x: 'high' if x > 100 else 'low')
 )
 
-# Conditional with if_else
+# Conditional with if_else, or a Python conditional expression
 df >> define(
-    status=if_else('age >= 18', 'adult', 'minor')
+    status=if_else('age >= 18', 'adult', 'minor'),
+    band='"senior" if age >= 40 else "junior"',
+)
+
+# Aggregates and window functions (per group after group_by)
+df >> group_by('dept') >> define(
+    vs_avg='salary - mean(salary)',
+    rank='min_rank(desc(salary))',
 )
 ```
 
@@ -363,6 +395,9 @@ df >> define(
 - DataFrame column operations
 - String methods: `.str.upper()`, `.str.contains()`, etc.
 - DateTime methods: `.dt.year`, `.dt.month`, etc.
+- [Aggregates and window functions](#expression-functions): `mean()`, `lag()`, `cumsum()`, ...
+
+Columns are created in order, so a later column can use an earlier one.
 
 ---
 
@@ -371,7 +406,7 @@ df >> define(
 Choose columns to keep.
 
 ```python
-select(*columns) -> Callable
+select(*columns) -> Verb
 ```
 
 **Parameters:**
@@ -379,7 +414,7 @@ select(*columns) -> Callable
   - Column names or selection helpers
 
 **Returns:**
-- `Callable` : Function that selects columns from a DataFrame
+- `Verb` : a step that selects columns from a DataFrame
 
 **Examples:**
 
@@ -418,7 +453,7 @@ df >> select('-age', '-salary')  # Remove these columns
 Sort rows by column values.
 
 ```python
-arrange(*columns) -> Callable
+arrange(*columns) -> Verb
 ```
 
 **Parameters:**
@@ -427,7 +462,7 @@ arrange(*columns) -> Callable
   - Prefix with `-` for descending order
 
 **Returns:**
-- `Callable` : Function that sorts a DataFrame
+- `Verb` : a step that sorts a DataFrame
 
 **Examples:**
 
@@ -452,15 +487,17 @@ df >> arrange('city', '-age', 'name')
 Rename columns.
 
 ```python
-rename(**renames) -> Callable
+rename(mapping=None, /, **renames) -> Verb
 ```
 
 **Parameters:**
+- `mapping` : dict, optional
+  - `{old_name: new_name}`, as in `pandas.DataFrame.rename`
 - `**renames` : str
-  - Mapping of new_name=old_name
+  - `new_name='old_name'` pairs, as in dplyr
 
 **Returns:**
-- `Callable` : Function that renames columns in a DataFrame
+- `Verb` : a step that renames columns in a DataFrame
 
 **Examples:**
 
@@ -477,6 +514,9 @@ df >> rename(
 
 # Chain with other operations
 df >> rename(total_sales='sales') >> filter('total_sales > 1000')
+
+# A dict maps old names to new ones
+df >> rename({'id': 'emp_id', 'name': 'emp_name'})
 ```
 
 ---
@@ -486,7 +526,7 @@ df >> rename(total_sales='sales') >> filter('total_sales > 1000')
 Keep only unique rows.
 
 ```python
-distinct(*columns, keep='first') -> Callable
+distinct(*columns, keep='first') -> Verb
 ```
 
 **Parameters:**
@@ -497,7 +537,7 @@ distinct(*columns, keep='first') -> Callable
   - Which duplicate to keep
 
 **Returns:**
-- `Callable` : Function that removes duplicates from a DataFrame
+- `Verb` : a step that removes duplicates from a DataFrame
 
 **Examples:**
 
@@ -527,7 +567,7 @@ df >> distinct('id', keep=False)
 Group data by column values.
 
 ```python
-group_by(*columns) -> Callable
+group_by(*columns) -> Verb
 ```
 
 **Parameters:**
@@ -535,7 +575,7 @@ group_by(*columns) -> Callable
   - Column names to group by
 
 **Returns:**
-- `Callable` : Function that creates a GroupBy object
+- `Verb` : a step that creates a GroupBy object
 
 **Examples:**
 
@@ -560,7 +600,7 @@ df >> group_by('department') >> summarize(
 Aggregate grouped data.
 
 ```python
-summarize(**aggregations) -> Callable
+summarize(**aggregations) -> Verb
 ```
 
 **Parameters:**
@@ -569,7 +609,7 @@ summarize(**aggregations) -> Callable
   - Format: `new_col='function(column)'`
 
 **Returns:**
-- `Callable` : Function that aggregates a GroupBy or DataFrame
+- `Verb` : a step that aggregates a GroupBy or DataFrame
 
 **Aggregation Functions:**
 - `n()` / `count()` - Count rows
@@ -638,11 +678,11 @@ df >> group_by('category') >> summarize(avg_per_item='sum(sales) / n()')
 Remove grouping from a GroupBy object.
 
 ```python
-ungroup() -> Callable
+ungroup() -> Verb
 ```
 
 **Returns:**
-- `Callable` : Function that converts GroupBy to DataFrame
+- `Verb` : a step that converts GroupBy to DataFrame
 
 **Examples:**
 
@@ -660,6 +700,285 @@ result = (df
 
 ---
 
+### Grouped verbs
+
+After `group_by()`, these verbs work within each group and keep the grouping, as in dplyr:
+
+| Verb | Per group |
+|------|-----------|
+| `define()` | aggregates and window functions use the rows of the group; `if_else`, `case_when` and callables are evaluated per group |
+| `filter()` | aggregates compare each row with its group |
+| `arrange()` | sorts the whole frame; `by_group=True` sorts by the grouping columns first |
+| `select()`, `drop()` | grouping columns are always kept |
+| `fill()` | values are carried only within a group |
+
+`summarize()`, `count()`, `head()`, `tail()` and `sample()` return ungrouped frames.
+Rows whose grouping value is missing belong to no group. Aggregates and window
+functions give `NA` on such rows.
+
+```python
+(sales
+    >> group_by('store')
+    >> filter('n() >= 7')                     # stores with at least a week of data
+    >> arrange('date', by_group=True)
+    >> define(prev='lag(revenue)', growth='pct_change(revenue)')
+    >> ungroup())
+```
+
+---
+
+## Expression Functions
+
+These functions can be used in the string expressions of `define`, `filter`,
+`summarize`, `if_else` and `case_when`. After `group_by` they work within each
+group; without it they use the whole frame.
+
+### Aggregates
+
+One value per group. In `define` and `filter` it is repeated on every row of
+the group. In `summarize` it becomes one row per group.
+
+| Function | Result |
+|----------|--------|
+| `n()` / `count()` | number of rows |
+| `count(x)` | number of non-missing values |
+| `n_distinct(x)` / `nunique(x)` | number of distinct values |
+| `sum`, `mean`, `median`, `min`, `max`, `prod` | as in pandas, missing values skipped |
+| `std`, `var`, `sem`, `skew` | spread and shape |
+| `quantile(x, q)` | the `q` quantile |
+| `first(x)`, `last(x)` | first / last value |
+| `any(x)`, `all(x)` | for boolean columns |
+
+`max(a, b)` and `min(a, b)` are errors: use `np.maximum(a, b)` / `np.minimum(a, b)`
+for the element-wise version.
+
+### Window functions
+
+One value per row, computed from the rows of the group in their current order.
+Use `arrange()` first when order matters.
+
+| Function | Result |
+|----------|--------|
+| `lag(x, n=1, default=None)` | value `n` rows earlier |
+| `lead(x, n=1, default=None)` | value `n` rows later |
+| `diff(x, n=1)` | change since `n` rows earlier |
+| `pct_change(x, n=1)` | relative change since `n` rows earlier |
+| `cumsum`, `cumprod`, `cummin`, `cummax`, `cummean` | running totals |
+| `row_number()` / `row_number(x)` | 1, 2, 3, ... (in row order, or by `x`) |
+| `min_rank(x)` | rank with gaps for ties (1, 2, 2, 4) |
+| `dense_rank(x)` | rank without gaps (1, 2, 2, 3) |
+| `percent_rank(x)`, `cume_dist(x)` | rank scaled to 0 - 1 |
+| `ntile(x, n)` | bucket number 1 - `n` |
+| `desc(x)` | reverses the order of a ranking: `min_rank(desc(x))` |
+| `rolling_mean(x, window, min_periods=None, center=False)` | moving average; also `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` |
+| `coalesce(x, y, ...)` | first non-missing value |
+
+```python
+(prices
+    >> arrange('date')
+    >> group_by('ticker')
+    >> define(
+        ret='pct_change(close)',
+        ma_20='rolling_mean(close, 20)',
+        drawdown='close / cummax(close) - 1',
+        best_day='min_rank(desc(ret))',
+    ))
+```
+
+Expressions built from these functions, arithmetic, numpy ufuncs and element-wise
+methods (`.str`, `.dt`, `.abs()`, ...) are computed for all groups in one vectorised
+pass. Other expressions, such as `'x - x.mean()'`, are evaluated one group at a time.
+The result is the same, only slower.
+
+The math names `abs`, `sqrt`, `exp`, `log`, `log1p`, `expm1`, `log10`, `sin`, `cos`,
+`tan`, `arcsin`, `arccos`, `arctan`, `arctan2`, `sinh`, `cosh`, `tanh`, `arcsinh`,
+`arccosh`, `arctanh`, `floor` and `ceil` work without `np.`.
+
+A column with the same name as a function still works: in `'lag(lag)'` the outer
+`lag` is the function and the inner one the column.
+
+### Operators
+
+Expressions follow pandas' rules:
+
+- `&`, `|`, `~` and `and`, `or`, `not` are element-wise. `&` and `|` bind more loosely
+  than comparisons.
+- `x in [1, 2]`, `x not in @values` and `x == [1, 2]` test membership.
+- Chained comparisons: `'1 <= x < 10'`.
+- `'"big" if x > 100 else "small"'` is evaluated element-wise and can be chained.
+- Strings concatenate with `+`; expressions may span several lines.
+- `@name` refers to a local variable (captured when the verb is created).
+
+---
+
+## Joins
+
+Joins work piped and eagerly, and accept PipeFrame and pandas DataFrames:
+
+```python
+orders >> left_join(customers, by='customer_id')     # piped
+left_join(orders, customers, by='customer_id')       # eager
+orders >> left_join(customers, 'customer_id')        # `by` given by position
+```
+
+### Mutating joins
+
+```python
+left_join(y, by=None, *, on=None, left_on=None, right_on=None,
+          suffix=('_x', '_y'), validate=None, keep=False) -> Verb
+```
+
+`right_join`, `inner_join` and `full_join` take the same arguments.
+
+| Join | Keeps |
+|------|-------|
+| `left_join` | every row of `x` |
+| `right_join` | every row of `y` |
+| `inner_join` | rows with a match in both |
+| `full_join` | every row of both |
+
+**Parameters:**
+- `y` : DataFrame - the table to join
+- `by` : str, list or dict, optional
+  - A column name, a list of names, or `{x_name: y_name}` for keys named differently.
+  - If omitted, the columns the two tables share are used.
+  - `on` is an alias.
+- `left_on`, `right_on` : alternative to a dict `by`
+- `suffix` : tuple of str, default `('_x', '_y')` - added to other columns present in both tables
+- `validate` : `'one_to_one'` / `'1:1'`, `'one_to_many'`, `'many_to_one'`, `'many_to_many'` - check the key relationship
+- `keep` : bool, default False - keep the key columns of `y` when they are named differently
+
+The key columns appear once. `right_join` and `full_join` fill keys that exist
+only in `y` into the `x` key column. Grouped data must be ungrouped first.
+
+```python
+orders >> left_join(customers, by='customer_id')
+orders >> inner_join(products, by={'product_id': 'id'})
+orders >> left_join(customers, by='customer_id', validate='many_to_one')
+sales >> full_join(targets, by=['store', 'month'], suffix=('', '_target'))
+```
+
+### Filtering joins
+
+```python
+semi_join(y, by=None, ...) -> Verb      # rows of x with a match in y
+anti_join(y, by=None, ...) -> Verb      # rows of x without a match in y
+```
+
+Only the columns of `x` are returned. Its rows keep their order and index, and
+are never duplicated, even if a key appears several times in `y`.
+
+```python
+customers >> semi_join(orders, by='customer_id')    # customers who ordered
+customers >> anti_join(orders, by='customer_id')    # customers who never did
+```
+
+### cross_join()
+
+```python
+cross_join(y, *, suffix=('_x', '_y')) -> Verb
+```
+
+Every row of `x` paired with every row of `y`:
+
+```python
+sizes >> cross_join(colours)
+```
+
+### bind_rows() and bind_cols()
+
+```python
+bind_rows(*others, id=None) -> Verb
+bind_cols(*others) -> Verb
+```
+
+`bind_rows` stacks tables vertically, matching columns by name. A column missing
+from a table is filled with `NA`. `id='source'` adds a column numbering the tables
+from 1, and the result gets a fresh `0..n-1` index.
+
+`bind_cols` places tables side by side, matching rows by position. The tables
+must have the same number of rows and no duplicate column names.
+
+```python
+q1 >> bind_rows(q2, q3, id='quarter')
+features >> bind_cols(predictions)
+```
+
+---
+
+## Rows, Columns and Missing Values
+
+### count()
+
+```python
+count(*columns, name='n', sort=False, wt=None) -> Verb
+```
+
+Number of rows for each combination of values. Missing values form their own
+group. On grouped data the grouping columns come first.
+
+```python
+df >> count()                          # total number of rows
+df >> count('dept')                    # rows per department
+df >> count('dept', 'city', sort=True) # largest counts first
+df >> count('dept', wt='salary')       # sum of salary instead of a row count
+df >> group_by('dept') >> count('city')
+```
+
+### drop() and pull()
+
+```python
+drop(*columns) -> Verb
+pull(column=-1) -> Verb
+```
+
+`drop` removes columns. It takes names, `'a:c'` ranges, lists and selection
+helpers. `pull` returns one column as a `Series`: a name, or a position (the last
+column by default).
+
+```python
+df >> drop('password', starts_with('tmp_'))
+df >> filter('active') >> pull('email')
+```
+
+### sample()
+
+```python
+sample(n=None, frac=None, *, replace=False, weights=None, random_state=None) -> Verb
+```
+
+Random rows. On grouped data, `n` rows (or the fraction `frac`) of every group.
+
+```python
+df >> sample(n=100, random_state=0)
+df >> group_by('dept') >> sample(frac=0.1)
+```
+
+### drop_na(), fill_na() and fill()
+
+```python
+drop_na(*columns, how='any') -> Verb
+fill_na(value=None, /, **columns) -> Verb      # alias: replace_na
+fill(*columns, direction='down') -> Verb
+```
+
+- `drop_na` removes rows with a missing value in `columns` (or any column).
+  `how='all'` removes a row only if all of them are missing.
+- `fill_na(value)` fills every column that can hold `value`: numbers fill numeric
+  columns, strings fill text columns. `fill_na(age=0, city='unknown')` fills
+  specific columns.
+- `fill` replaces missing values with the previous (`'down'`) or next (`'up'`) value.
+  `'downup'` and `'updown'` do one and then the other. On grouped data, values never
+  cross from one group to another.
+
+```python
+df >> drop_na('customer_id')
+df >> fill_na(0)
+readings >> arrange('time') >> group_by('sensor') >> fill('temp')
+```
+
+---
+
 ## Reshape Operations
 
 ### pivot_longer()
@@ -672,7 +991,7 @@ pivot_longer(
     names_to='name',
     values_to='value',
     names_prefix=None
-) -> Callable
+) -> Verb
 ```
 
 **Parameters:**
@@ -716,7 +1035,7 @@ pivot_wider(
     names_from='name',
     values_from='value',
     values_fill=None
-) -> Callable
+) -> Verb
 ```
 
 **Parameters:**
@@ -760,7 +1079,7 @@ melt(
     value_vars=None,
     var_name='variable',
     value_name='value'
-) -> Callable
+) -> Verb
 ```
 
 **Parameters:**
@@ -796,7 +1115,7 @@ separate(
     into,
     sep='_',
     remove=True
-) -> Callable
+) -> Verb
 ```
 
 **Parameters:**
@@ -835,7 +1154,7 @@ unite(
     sep='_',
     remove=True,
     na_rm=False
-) -> Callable
+) -> Verb
 ```
 
 **Parameters:**
@@ -1078,10 +1397,12 @@ df.to_parquet('data.parquet', compression='gzip')
 Quick look at intermediate data in pipelines.
 
 ```python
-peek(n=5, where='head') -> Callable
+peek(arg=None, n=5, where='head') -> Verb
 ```
 
 **Parameters:**
+- `arg` : str or int, optional
+  - A message to print above the rows, or the number of rows
 - `n` : int, default 5
   - Number of rows to display
 - `where` : {'head', 'tail', 'sample'}, default 'head'
@@ -1343,6 +1664,6 @@ See [CHANGELOG.md](../CHANGELOG.md) for detailed version history.
 
 ---
 
-**Last Updated:** 2026-02-15  
-**Version:** 0.2.0  
+**Last Updated:** 2026-12-03  
+**Version:** 0.3.0 (unreleased)  
 **License:** MIT

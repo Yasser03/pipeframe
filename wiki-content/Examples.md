@@ -8,6 +8,7 @@ Real-world examples of using PipeFrame for data analysis.
 - [Sales Analysis](#sales-analysis)
 - [Customer Segmentation](#customer-segmentation)
 - [Time Series Analysis](#time-series-analysis)
+- [Ranking Within Groups](#ranking-within-groups)
 - [Data Joining](#data-joining)
 
 ---
@@ -27,7 +28,7 @@ cleaned_data = (raw_data
     # Fix data types
     >> define(
         date='pd.to_datetime(date)',
-        amount='amount.astype(float)'
+        amount='pd.to_numeric(amount, errors="coerce")'
     )
 
     # Remove outliers
@@ -126,7 +127,7 @@ customer_segments = (transactions
 
 ## Time Series Analysis
 
-Analyze trends over time:
+Monthly totals with month-over-month growth and a rolling average per category:
 
 ```python
 from pipeframe import *
@@ -139,21 +140,62 @@ monthly_trends = (daily_data
     )
 
     # Monthly aggregation
-    >> group_by('year_month', 'category')
+    >> group_by('category', 'year_month')
     >> summarize(
         total_sales='sum(sales)',
         avg_daily_sales='mean(sales)',
         max_sales='max(sales)',
-        min_sales='min(sales)'
     )
 
-    # Calculate month-over-month growth
-    >> arrange('category', 'year_month')
+    # Window functions run within each category, in month order
+    >> arrange('year_month')
     >> group_by('category')
-    >> define(mom_growth='(total_sales / total_sales.shift(1) - 1) * 100')
+    >> define(
+        mom_growth='pct_change(total_sales) * 100',
+        rolling_3m='rolling_mean(total_sales, 3, min_periods=1)',
+        running_total='cumsum(total_sales)',
+        best_month='min_rank(desc(total_sales))',
+    )
+    >> ungroup()
 
     # Filter recent months
     >> filter('year_month >= "2024-01"')
+)
+```
+
+Gaps in sensor readings can be filled from the previous reading of the same
+sensor, and compared with that sensor's own baseline:
+
+```python
+clean_readings = (readings
+    >> arrange('time')
+    >> group_by('sensor')
+    >> fill('temp')                                   # carry the last reading forward
+    >> define(
+        change='diff(temp)',
+        anomaly='abs(temp - mean(temp)) > 3 * std(temp)',
+    )
+    >> ungroup()
+)
+```
+
+---
+
+## Ranking Within Groups
+
+The three best-paid employees per department, and how far each is above the
+department average:
+
+```python
+top_paid = (employees
+    >> group_by('dept')
+    >> filter('min_rank(desc(salary)) <= 3')
+    >> define(
+        above_avg='salary - mean(salary)',
+        share_of_dept='salary / sum(salary)',
+    )
+    >> arrange('-salary', by_group=True)
+    >> ungroup()
 )
 ```
 
@@ -168,13 +210,13 @@ from pipeframe import *
 
 # Simple join
 combined = (orders
-    >> left_join(customers, on='customer_id')
-    >> left_join(products, on='product_id')
+    >> left_join(customers, by='customer_id')
+    >> left_join(products, by='product_id')
 )
 
 # Join and aggregate
 result = (orders
-    >> inner_join(customers, on='customer_id')
+    >> inner_join(customers, by='customer_id')
     >> filter('customer_age > 25')
     >> group_by('customer_city')
     >> summarize(
@@ -184,6 +226,13 @@ result = (orders
     )
     >> arrange('-total_revenue')
 )
+
+# Who has never ordered? Which orders point to unknown customers?
+inactive = customers >> anti_join(orders, by='customer_id')
+orphans = orders >> anti_join(customers, by='customer_id')
+
+# Stack monthly extracts, remembering where each row came from
+all_orders = january >> bind_rows(february, march, id='month')
 ```
 
 ---
@@ -215,8 +264,8 @@ final_report = (raw_sales
     )
 
     # 3. Join with reference data
-    >> left_join(products, on='product_id')
-    >> left_join(customers, on='customer_id')
+    >> left_join(products, by='product_id')
+    >> left_join(customers, by='customer_id')
 
     # 4. Filter relevant data
     >> filter('year == 2024 & customer_status == "Active"')

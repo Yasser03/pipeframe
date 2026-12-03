@@ -28,6 +28,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The unused `performance` extra was removed.
 
 ### Added
+- **Joins.** `left_join`, `right_join`, `inner_join`, `full_join`, `semi_join`, `anti_join`
+  and `cross_join`:
+  - piped (`orders >> left_join(customers, by="customer_id")`) or eager
+    (`left_join(orders, customers, by="customer_id")`);
+  - `by` as a name, a list, a `{left: right}` dict or omitted (common columns); also
+    `on`, `left_on`/`right_on`, `suffix`, `validate` and `keep`;
+  - one copy of the key columns; `full_join` and `right_join` fill the key from `y`;
+  - filtering joins keep the rows, order and index of `x` and never duplicate rows.
+- `bind_rows(*tables, id=None)` and `bind_cols(*tables)`.
+- **Grouped `define`, `filter`, `arrange` and `select`.** They keep the grouping, as in
+  dplyr. `summarize`, `head`, `tail`, `sample` and `count` return ungrouped frames.
+  `if_else`, `case_when` and callables are evaluated per group.
+- **Aggregate and window functions in expressions**, per group after `group_by`:
+  - aggregates repeat on every row (`'revenue / sum(revenue)'`, `'n()'`);
+  - offsets: `lag`, `lead`, `diff`, `pct_change`;
+  - running: `cumsum`, `cumprod`, `cummin`, `cummax`, `cummean`;
+  - ranking: `row_number`, `min_rank`, `dense_rank`, `percent_rank`, `cume_dist`,
+    `ntile`, `desc`;
+  - rolling windows: `rolling_mean`, `rolling_sum`, `rolling_min`, `rolling_max`,
+    `rolling_median`, `rolling_std`, `rolling_var`;
+  - `coalesce`.
+
+  Expressions made of these functions are computed for all groups in one vectorised
+  pass. Other expressions fall back to one group at a time.
+- **Tidy verbs:**
+  - `count(*cols, sort=, name=, wt=)`, `drop(*cols)` and `pull(col)`;
+  - `sample(n=, frac=)`, per group on grouped data;
+  - `drop_na(*cols, how=)`, and `fill_na(value)`, which fills only columns of a
+    compatible type (alias `replace_na`);
+  - `fill(*cols, direction=)` carries values down or up within groups;
+  - `where` and `order_by` aliases.
+- `rename({old: new})` accepts a dict as well as `new='old'` keywords.
+- `summarize` accepts method-style aggregates (`'sku.nunique()'`, `'(price * qty).sum()'`).
+- Grouped data prints with a `# Groups: dept [3]` header, also in notebooks.
 - **Reusable pipelines.** Verbs are objects: `clean = filter(...) >> define(...)`
   builds a `Pipeline` you can apply to any number of frames, slice
   (`clean[:2]`), iterate and print (`filter('x > 1') >> define(y='x * 2')`).
@@ -44,10 +78,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `filter` accepts several conditions (AND-ed) and callables. `filter_rows(df, ...)` is the eager form.
 - `select('-col')` excludes columns, also combined with ranges (`'a:d', '-c'`).
 - "Did you mean ...?" suggestions for misspelled columns in expressions and `select`.
-- String concatenation in expressions (`'name.str.lower() + "@example.com"'`). pandas.eval
-  cannot do it, so such expressions are re-run in Python with the same validation.
-- pandas.eval's math functions (`abs`, `sqrt`, `log10`, ...) also work inside
-  expressions that use `np`/`pd`, e.g. `'np.log(abs(x))'`.
+- Expressions are evaluated by PipeFrame instead of `pandas.eval`, with pandas' semantics:
+  - `&` and `|` bind more loosely than comparisons, also next to `np.*` calls;
+  - `and`, `or`, `not`, `in`/`not in`, chained comparisons and `a if cond else b`
+    work element-wise;
+  - string concatenation (`'name.str.lower() + "@example.com"'`) and multi-line
+    expressions work;
+  - the math names (`abs`, `sqrt`, `log10`, ...) mix with `np`/`pd` calls.
+- Clearer expression errors, e.g. `max(a, b)` suggests `np.maximum(a, b)`, and Python
+  built-ins are reported as unavailable.
 - `pivot_longer`: `names_sep` and `names_pattern` now split names into several `names_to` columns.
 - `summarise` alias; `Verb`, `Pipeline` and `verb` exported at top level.
 - `DataFrame.map` (pandas >= 2.1 name; `applymap` kept as an alias). `Series` gained
@@ -55,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Property-based tests (Hypothesis) and a security test suite of known escape attempts.
 
 ### Fixed
+- `peek(n=3)` ignored `n` and always showed 5 rows.
 - **Security:** string expressions could reach `os` through module attributes
   (`pd.io.common.os...`, `np.lib.format.os...`). They could also call `read_pickle`/`to_pickle`.
   Expressions are now parsed and checked against an AST allow-list before evaluation.

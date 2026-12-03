@@ -72,6 +72,8 @@ pandas_df >> top_earners    # plain pandas works too
 | `arrange()` | Sort rows |
 | `group_by()` | Group data |
 | `summarize()` | Aggregate groups |
+| `left_join()` | Add columns from another table |
+| `count()` | Count rows per value |
 
 ## Common Patterns
 
@@ -96,6 +98,26 @@ summary = (df
         average='mean(amount)'
     )
 )
+```
+
+### Per-Group Calculations
+
+```python
+ranked = (df
+    >> group_by('category')
+    >> define(
+        share='amount / sum(amount)',       # share of the category total
+        rank='min_rank(desc(amount))',      # 1 = largest in its category
+        prev='lag(amount)',                 # previous row of the same category
+    )
+    >> ungroup()
+)
+```
+
+### Join Tables
+
+```python
+orders >> left_join(customers, by='customer_id')
 ```
 
 ### Sort and Limit

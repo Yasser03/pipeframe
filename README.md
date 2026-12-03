@@ -44,6 +44,8 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 🔗 **Pipe Operator `>>`** - Natural method chaining without nested parentheses
 - 📝 **String Expressions** - Write conditions as readable strings: `'age > 30 & salary > 50000'`
 - ♻️ **Reusable Pipelines** - `filter(...) >> define(...)` is a value you can name, reuse and inspect
+- 🤝 **Joins** - `left_join`, `inner_join`, `full_join`, `semi_join`, `anti_join`, `cross_join`, `bind_rows`
+- 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... per group in `define` and `filter`
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
 - 🧪 **Tested on pandas 2.0 - 3.x** - and numpy 1.23 - 2.x, Python 3.10 - 3.14
@@ -143,12 +145,96 @@ result = (df
 | `arrange()` | Sort data | `>> arrange('-salary', 'name')` |
 | `group_by()` | Group data | `>> group_by('category', 'region')` |
 | `summarize()` | Aggregate | `>> summarize(total='sum(sales)', avg='mean(price)')` |
-| `rename()` | Rename columns | `>> rename(customer_id='cid')` |
+| `rename()` | Rename columns | `>> rename(customer_id='cid')` (new='old') |
 | `distinct()` | Unique rows | `>> distinct('product', 'store')` |
+| `left_join()` | Add columns from another table | `>> left_join(customers, by='customer_id')` |
+| `count()` | Rows per value | `>> count('dept', sort=True)` |
+| `drop()` | Remove columns | `>> drop('password', starts_with('tmp_'))` |
 
 ---
 
 ## ✨ New in 0.3.0
+
+### Joins
+
+```python
+orders >> left_join(customers, by='customer_id')        # every order, plus customer columns
+orders >> inner_join(catalog, by={'product_id': 'id'})   # key columns with different names
+customers >> semi_join(orders, by='customer_id')         # customers who ordered...
+customers >> anti_join(orders, by='customer_id')         # ...and those who never did
+sizes >> cross_join(colours)                             # every combination
+q1 >> bind_rows(q2, q3, id='quarter')                    # stack tables, numbered 1, 2, 3
+```
+
+Joins work piped or eagerly (`left_join(orders, customers, by='customer_id')`),
+accept plain pandas frames and keep a single copy of the key columns. A misspelled
+key or a failed `validate='many_to_one'` check raises a PipeFrame error.
+
+### Grouped `define` and window functions
+
+```python
+daily = (sales
+    >> arrange('date')
+    >> group_by('store')
+    >> define(
+        share='revenue / sum(revenue)',           # aggregates repeat on every row
+        vs_avg='revenue - mean(revenue)',
+        prev='lag(revenue)',                      # previous day of the same store
+        growth='pct_change(revenue)',
+        running='cumsum(revenue)',
+        week_avg='rolling_mean(revenue, 7, min_periods=1)',
+        best='min_rank(desc(revenue))',           # 1 = the store's best day
+    )
+    >> ungroup()
+)
+
+df >> group_by('dept') >> filter('salary == max(salary)')         # top earner per department
+sales >> group_by('store') >> summarize(biggest_jump='max(diff(revenue))')
+```
+
+As in dplyr, `define`, `filter`, `arrange` and `select` keep the grouping, and
+`summarize` removes it. Without `group_by`, the functions run over the whole frame.
+
+| Kind | Functions |
+|------|-----------|
+| Aggregates (one value per group) | `n`, `sum`, `mean`, `median`, `min`, `max`, `std`, `var`, `quantile`, `n_distinct`, `first`, `last`, ... |
+| Offsets | `lag`, `lead`, `diff`, `pct_change` |
+| Running | `cumsum`, `cumprod`, `cummin`, `cummax`, `cummean` |
+| Ranking | `row_number`, `min_rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `desc` |
+| Rolling windows | `rolling_mean`, `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` |
+| Missing values | `coalesce` |
+
+An expression built from these functions, arithmetic and element-wise methods is
+computed for all groups in one vectorised pass: about 15 ms for 200,000 rows in
+10,000 groups. Other expressions are evaluated one group at a time.
+
+### pandas-style expressions
+
+```python
+df >> filter('age > 30 and dept in ["Eng", "HR"]')        # and / or / not, in / not in
+df >> filter('50_000 <= salary < 100_000')                # chained comparisons
+df >> define(band='"senior" if age >= 40 else "junior"')  # element-wise if / else
+```
+
+Expressions are evaluated by PipeFrame itself, not `pandas.eval`, with pandas'
+rules: `&` and `|` bind more loosely than comparisons, so `'a > 1 & b < 2'` means
+`(a > 1) & (b < 2)`. An expression may span several lines.
+
+### Tidy helpers
+
+```python
+df >> count('dept', sort=True)                     # rows per department, largest first
+df >> drop('email', starts_with('tmp_'))           # the opposite of select()
+df >> drop_na('salary')
+df >> fill_na(0)                                   # fills numeric columns only
+df >> fill_na(city='unknown')
+readings >> arrange('time') >> group_by('sensor') >> fill('temp')   # carry the last reading forward
+df >> group_by('dept') >> sample(n=1, random_state=0)               # one row per department
+df >> filter('active') >> pull('email')            # a Series
+```
+
+`where()` and `order_by()` are aliases of `filter()` and `arrange()`. `rename()`
+also takes a `{old: new}` dict. Grouped data prints with a `# Groups: dept [3]` header.
 
 ### Reusable pipelines
 
@@ -431,7 +517,9 @@ clean_data = (
 ## 🔒 Expression Validation
 
 String expressions are parsed into a Python syntax tree and checked before
-anything runs:
+anything runs. They are then evaluated by PipeFrame, not `pandas.eval`, in a
+namespace that holds only the referenced columns, `@variables`, PipeFrame's
+functions and the `np`/`pd` proxies:
 
 ```python
 # ✅ Allowed: column arithmetic, comparisons, numpy/pandas functions, string methods
@@ -550,17 +638,21 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 ### Current (v0.3.0)
 - ✅ Core verbs and operators
 - ✅ Reusable, inspectable pipelines and custom `@verb`s
-- ✅ AST-validated expressions with `@variables`
+- ✅ AST-validated expressions with `@variables`, evaluated with pandas semantics
 - ✅ Expression-aware `summarize`
+- ✅ Joins: `left`, `right`, `inner`, `full`, `semi`, `anti` and `cross`, plus `bind_rows`/`bind_cols`
+- ✅ Grouped `define`, `filter`, `arrange` and `select` with window functions
+- ✅ Time-series helpers: `lag`/`lead`, `diff`, `pct_change`, rolling windows, `fill`
+- ✅ `count`, `drop`, `pull`, `sample`, `drop_na`, `fill_na`
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] Join operations (left_join, inner_join, etc.)
-- [ ] Grouped `define` (window functions)
-- [ ] Time series helpers
+- [ ] `across()`: one expression applied to many columns
+- [ ] Time-based windows (`rolling_mean(x, '7D', on='date')`) and resampling
+- [ ] `slice_max` / `slice_min` and other row-slicing verbs
+- [ ] Lazy pipelines that push filters before joins and drop unused columns
 - [ ] Enhanced plotting integration
-- [ ] Performance optimizations
 
 ### Future (v1.0.0)
 - [ ] Lazy evaluation engine
