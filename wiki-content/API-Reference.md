@@ -300,8 +300,8 @@ result = orders >> left_join(customers, on='customer_id')
 
 # Join on different column names
 result = orders >> left_join(
-    customers, 
-    left_on='cust_id', 
+    customers,
+    left_on='cust_id',
     right_on='id'
 )
 ```

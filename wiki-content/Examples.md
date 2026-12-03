@@ -20,19 +20,19 @@ from pipeframe import *
 cleaned_data = (raw_data
     # Remove missing values
     >> drop_na('critical_column')
-    
+
     # Remove duplicates
     >> distinct()
-    
+
     # Fix data types
     >> define(
         date='pd.to_datetime(date)',
         amount='amount.astype(float)'
     )
-    
+
     # Remove outliers
     >> filter('amount > 0 & amount < 10000')
-    
+
     # Standardize text
     >> define(category='category.str.upper().str.strip()')
 )
@@ -56,7 +56,7 @@ sales_summary = (sales_data
         profit='revenue - cost',
         margin='(profit / revenue) * 100'
     )
-    
+
     # Grouping and aggregation
     >> group_by('region', 'product', 'quarter')
     >> summarize(
@@ -65,13 +65,13 @@ sales_summary = (sales_data
         avg_margin='mean(margin)',
         num_transactions='count()'
     )
-    
+
     # Filtering and sorting
     >> filter('total_revenue > 10000')
     >> arrange('region', 'quarter', '-total_revenue')
-    
+
     # Final selection
-    >> select('region', 'product', 'quarter', 
+    >> select('region', 'product', 'quarter',
               'total_revenue', 'total_profit', 'avg_margin')
 )
 
@@ -96,7 +96,7 @@ customer_segments = (transactions
         avg_purchase='mean(amount)',
         last_purchase='max(date)'
     )
-    
+
     # Create segments
     >> define(
         value_segment='''
@@ -110,7 +110,7 @@ customer_segments = (transactions
             "Rare"
         '''
     )
-    
+
     # Analyze segments
     >> group_by('value_segment', 'frequency_segment')
     >> summarize(
@@ -137,7 +137,7 @@ monthly_trends = (daily_data
         date='pd.to_datetime(date)',
         year_month='date.dt.to_period("M")'
     )
-    
+
     # Monthly aggregation
     >> group_by('year_month', 'category')
     >> summarize(
@@ -146,12 +146,12 @@ monthly_trends = (daily_data
         max_sales='max(sales)',
         min_sales='min(sales)'
     )
-    
+
     # Calculate month-over-month growth
     >> arrange('category', 'year_month')
     >> group_by('category')
     >> define(mom_growth='(total_sales / total_sales.shift(1) - 1) * 100')
-    
+
     # Filter recent months
     >> filter('year_month >= "2024-01"')
 )
@@ -200,27 +200,27 @@ final_report = (raw_sales
     >> filter('date.notna() & amount > 0')
     >> drop_na('customer_id', 'product_id')
     >> distinct()
-    
+
     # 2. Feature Engineering
     >> define(
         date='pd.to_datetime(date)',
         year='date.dt.year',
         quarter='date.dt.quarter',
-        is_weekend='date.dt.dayofweek >= 5',
+        is_weekend='date.dt.day_of_week >= 5',
         revenue_category='''
             "Premium" if amount > 1000 else
             "Standard" if amount > 100 else
             "Budget"
         '''
     )
-    
+
     # 3. Join with reference data
     >> left_join(products, on='product_id')
     >> left_join(customers, on='customer_id')
-    
+
     # 4. Filter relevant data
     >> filter('year == 2024 & customer_status == "Active"')
-    
+
     # 5. Grouping and aggregation
     >> group_by('product_category', 'quarter', 'revenue_category')
     >> summarize(
@@ -230,19 +230,19 @@ final_report = (raw_sales
         avg_transaction='mean(amount)',
         weekend_sales='sum(amount * is_weekend)'
     )
-    
+
     # 6. Calculate percentages
     >> define(
         weekend_pct='(weekend_sales / total_revenue) * 100',
         avg_per_customer='total_revenue / unique_customers'
     )
-    
+
     # 7. Final sorting and selection
     >> arrange('quarter', '-total_revenue')
     >> select('product_category', 'quarter', 'revenue_category',
-              'total_revenue', 'total_transactions', 
+              'total_revenue', 'total_transactions',
               'unique_customers', 'weekend_pct')
-    
+
     # 8. Top results only
     >> head(20)
 )

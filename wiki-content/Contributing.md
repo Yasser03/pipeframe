@@ -171,20 +171,20 @@ Use Google style:
 def awesome_function(param1: str, param2: int = 0) -> DataFrame:
     """
     Brief description of what this does.
-    
+
     More detailed explanation if needed. Can span multiple
     lines and include usage notes.
-    
+
     Args:
         param1: Description of param1
         param2: Description of param2. Defaults to 0.
-    
+
     Returns:
         Description of return value
-    
+
     Raises:
         ValueError: When param1 is empty
-    
+
     Examples:
         >>> result = awesome_function("hello", 42)
         >>> print(result)
@@ -222,13 +222,13 @@ class TestDataFrame:
         df = DataFrame({'x': [1, 2, 3, 4]})
         result = df >> filter('x > 2')
         assert len(result) == 2
-    
+
     def test_filter_empty_result(self):
         """Test filtering that returns no rows."""
         df = DataFrame({'x': [1, 2, 3]})
         result = df >> filter('x > 10')
         assert len(result) == 0
-    
+
     def test_filter_invalid_column(self):
         """Test error handling for invalid column."""
         df = DataFrame({'x': [1, 2, 3]})

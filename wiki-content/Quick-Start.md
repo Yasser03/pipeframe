@@ -137,7 +137,7 @@ sales_analysis = (sales_data
         profit='revenue - cost',
         margin='(profit / revenue) * 100'
     )
-    
+
     # Grouping and aggregation
     >> group_by('product', 'quarter')
     >> summarize(
@@ -146,7 +146,7 @@ sales_analysis = (sales_data
         avg_margin='mean(margin)',
         num_sales='count()'
     )
-    
+
     # Final touches
     >> arrange('-total_revenue')
     >> select('product', 'quarter', 'total_revenue', 'total_profit')

@@ -1,6 +1,6 @@
 # PipeFrame - Complete GitHub Repository Package
 
-**Version:** 0.2.0  
+**Version:** 0.3.0  
 **Author:** Dr. Yasser Mustafa  
 **Email:** yasser.mustafan@gmail.com  
 **License:** MIT
@@ -15,50 +15,44 @@ This is a complete, production-ready Python package ready for GitHub and PyPI pu
 
 ```
 pipeframe/
-├── pipeframe/                  # Main package (4,986 lines of Python)
-│   ├── __init__.py            # Package initialization with all exports
-│   ├── exceptions.py          # Custom exception hierarchy (8 exceptions)
+├── pipeframe/                  # Main package (~6,000 lines of Python)
+│   ├── __init__.py            # Public API; __version__ read from package metadata
+│   ├── _compat.py             # pandas 2.x / 3.x compatibility shims
+│   ├── exceptions.py          # Custom exception hierarchy (with "did you mean" hints)
 │   ├── py.typed               # PEP 561 type checking marker
 │   ├── core/                  # Core data structures
-│   │   ├── __init__.py
-│   │   ├── dataframe.py       # Enhanced DataFrame (1000+ lines)
-│   │   ├── series.py          # Series wrapper (350 lines)
-│   │   └── index.py           # Index implementation (95 lines)
+│   │   ├── dataframe.py       # Enhanced DataFrame
+│   │   ├── series.py          # Series wrapper
+│   │   ├── index.py           # Index wrapper
+│   │   ├── verb.py            # Verb / Pipeline objects and the @verb decorator
+│   │   ├── expressions.py     # AST-validated expression engine (@variables, np/pd proxies)
+│   │   └── _delegate.py       # Fallthrough to the full pandas API
 │   ├── verbs/                 # Data manipulation verbs
-│   │   ├── __init__.py
-│   │   ├── manipulate.py      # Core verbs (798 lines)
-│   │   ├── groupby.py         # GroupBy operations (140 lines)
-│   │   └── reshape.py         # Reshape operations (650 lines)
-│   ├── io/                    # I/O operations
-│   │   ├── __init__.py
-│   │   └── readers.py         # 11 readers + 4 writers (960 lines)
-│   └── utils/                 # Utility functions
-│       ├── __init__.py
-│       └── helpers.py         # Decorators and helpers (250 lines)
-├── tests/                     # Test suite
-│   ├── __init__.py
-│   └── test_basic.py          # Comprehensive tests
-├── examples/                  # Example scripts
-│   ├── tutorial.ipynb         # Complete tutorial notebook
-│   ├── quickstart.py          # Quick start example
-│   └── sales_analysis.py      # Real-world example
-├── docs/                      # Documentation (ready for Sphinx)
-├── .github/
-│   └── workflows/             # GitHub Actions CI/CD
-│       ├── tests.yml          # Automated testing
-│       └── publish.yml        # PyPI publishing
-├── README.md                  # Comprehensive README (13KB)
-├── QUICKSTART.md              # 5-minute quick start
-├── INSTALLATION.md            # Complete install/publish guide
-├── CHANGELOG.md               # Version history
-├── CONTRIBUTING.md            # Contribution guidelines
-├── LICENSE                    # MIT License
-├── pyproject.toml             # Modern Python packaging
-├── setup.py                   # Backward compatibility
-├── requirements.txt           # Core dependencies
-├── requirements-dev.txt       # Development dependencies
-├── MANIFEST.in                # Package manifest
-└── .gitignore                 # Git ignore rules
+│   │   ├── manipulate.py      # define, filter, select, arrange, summarize, ...
+│   │   ├── groupby.py         # GroupBy object
+│   │   └── reshape.py         # pivot_longer/wider, separate, unite, ...
+│   ├── io/
+│   │   └── readers.py         # Readers and writers
+│   └── utils/
+│       └── helpers.py         # Pipeline profiling / debugging helpers
+├── tests/                     # 141 tests (pytest + Hypothesis)
+│   ├── test_basic.py          # Core behaviour
+│   ├── test_verbs.py          # Verbs, pipelines, pandas interop, @variables
+│   ├── test_summarize.py      # Aggregation planner
+│   ├── test_security.py       # Known expression-escape attempts
+│   ├── test_compat.py         # pandas 2.0 - 3.x behaviour
+│   ├── test_wrappers.py       # Series / Index / delegation
+│   └── test_properties.py     # Property-based tests
+├── examples/                  # Example scripts and notebooks
+├── docs/API.md                # API reference
+├── .github/workflows/
+│   ├── tests.yml              # ruff, mypy, pytest matrix (3.10 - 3.14), lowest-deps job
+│   └── publish.yml            # uv build + PyPI Trusted Publishing
+├── pyproject.toml             # Metadata, uv_build backend, dependency groups, ruff/mypy/pytest config
+├── uv.lock                    # Locked development environment
+├── .pre-commit-config.yaml    # ruff + uv-lock hooks
+├── README.md, QUICKSTART.md, INSTALLATION.md, CONTRIBUTING.md, CHANGELOG.md
+└── LICENSE                    # MIT License
 ```
 
 ---
@@ -140,11 +134,11 @@ result = (df
 ## 📋 Pre-Publication Checklist
 
 ### Code Quality
-- [x] All Python code formatted with Black
-- [x] Imports sorted with isort
+- [x] Formatted with `ruff format`
+- [x] Linted and import-sorted with `ruff check` (pyflakes, pycodestyle, bugbear, bandit, pyupgrade, ...)
+- [x] `mypy` clean
 - [x] Type hints on all public APIs
 - [x] Docstrings (Google style) on all functions
-- [x] No linting errors
 
 ### Testing
 - [x] Test suite created
@@ -162,10 +156,8 @@ result = (df
 - [x] Example scripts
 
 ### Packaging
-- [x] pyproject.toml configured
-- [x] requirements.txt created
-- [x] setup.py for compatibility
-- [x] MANIFEST.in configured
+- [x] pyproject.toml (PEP 621, `uv_build` backend, PEP 735 dependency groups)
+- [x] uv.lock committed
 - [x] LICENSE file (MIT)
 - [x] .gitignore configured
 - [x] py.typed marker
@@ -197,44 +189,27 @@ git push -u origin main
 ### 2. Test Locally
 
 ```bash
-# Install in editable mode
-pip install -e ".[dev,test]"
-
-# Run tests
-pytest
-
-# Test examples
-python examples/quickstart.py
+uv sync
+uv run pytest
+uv run python examples/quickstart.py
 ```
 
 ### 3. Build Package
 
 ```bash
-# Install build tools
-pip install build twine
-
-# Build
-python -m build
-
-# Check package
-twine check dist/*
+uv build
 ```
 
 ### 4. Publish to PyPI
 
-```bash
-# First test on TestPyPI (recommended)
-twine upload --repository testpypi dist/*
-
-# Then publish to PyPI
-twine upload dist/*
-```
+Create a GitHub release. `.github/workflows/publish.yml` builds the package and
+uploads it with Trusted Publishing. To upload manually instead, run `uv publish`.
 
 ### 5. Create GitHub Release
 
 ```bash
 # Tag version
-git tag v0.2.0
+git tag v0.3.0
 git push --tags
 
 # Create release on GitHub with:
@@ -249,9 +224,9 @@ git push --tags
 ### Package Description (for PyPI)
 
 > PipeFrame: Pipe Your Data Naturally
-> 
+>
 > A modern, intuitive data manipulation library for Python that makes your data workflows read like natural language. Built on pandas with a clean, pipe-based syntax inspired by R's dplyr.
-> 
+>
 > Features:
 > - Natural pipe operator >>
 > - Readable string expressions
@@ -267,18 +242,18 @@ data, manipulation, pandas, dplyr, pipe, dataframe, tidyverse, grammar, data-sci
 ### Social Media Post
 
 > 🔄 Introducing PipeFrame!
-> 
+>
 > Make your Python data pipelines readable:
-> 
+>
 > df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)')
-> 
+>
 > ✅ Natural syntax
 > ✅ Pandas compatible  
 > ✅ Security hardened
 > ✅ Type safe
-> 
+>
 > pip install pipeframe
-> 
+>
 > #Python #DataScience #pandas
 
 ---
@@ -297,7 +272,7 @@ data, manipulation, pandas, dplyr, pipe, dataframe, tidyverse, grammar, data-sci
   - Media: Track24 (global news monitoring, NLP systems)
   - Recruitment: Reed (semantic CV matching for 300K+ candidates)
   - Energy: ADNOC (data analytics, ML pipelines)
-- 🛠️ **Expertise**: 
+- 🛠️ **Expertise**:
   - NLP & LLMs (LangChain, RAG systems, Transformers)
   - Production ML systems (AWS, Docker, CI/CD)
   - Data pipeline architecture

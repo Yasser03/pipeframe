@@ -5,6 +5,92 @@ All notable changes to PipeFrame will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - Unreleased
+
+### ⚠️ Breaking changes
+- **Python 3.10+ is required** (3.8 and 3.9 are end-of-life). Python 3.10 - 3.14 are tested.
+- `count(col)` in `summarize` now counts **non-null** values of `col`, as in pandas.
+  `n()` and `count()` count rows.
+- `summarize` output columns follow the order of the keyword arguments.
+- `pivot_longer` now uses the documented default `cols_vary="fastest"`: all values of
+  one input row come first. Pass `cols_vary="slowest"` for the old order.
+- `info()` prints and then passes the data through, so `df >> info() >> head()` works.
+  It used to return `None`.
+- Expressions are validated more strictly. The following are rejected:
+  - private and dunder attributes;
+  - I/O methods (`read_*`, most `to_*`, `tofile`, ...);
+  - `eval`/`query`/`pipe`, plotting and option changes;
+  - lambdas and comprehensions;
+  - non-allow-listed `np`/`pd` submodules.
+- `@variables` are captured when the verb is created, not when it runs, and must be
+  data values (not modules or functions).
+- `fillna(downcast=...)` raises a clear error. pandas removed the argument.
+- The unused `performance` extra was removed.
+
+### Added
+- **Reusable pipelines.** Verbs are objects: `clean = filter(...) >> define(...)`
+  builds a `Pipeline` you can apply to any number of frames, slice
+  (`clean[:2]`), iterate and print (`filter('x > 1') >> define(y='x * 2')`).
+- Errors raised inside a pipeline name the failing step (PEP 678 notes, Python 3.11+).
+- `@verb` decorator for custom verbs that work both piped and eager.
+- **Plain pandas interop.** `pd.DataFrame >> verb` works without wrapping, and
+  every pandas method that PipeFrame does not wrap is reached through delegation.
+- `@variable` references to local variables in `filter`, `define`, `if_else`,
+  `case_when` and `summarize`.
+- `summarize` accepts expressions:
+  - `sum(price * qty)`, `mean(x) * 100`, `max(x) - min(x)`;
+  - `n()`, `n_distinct(col)`, `quantile(col, q)`, `first`/`last`/`any`/`all`/`skew`/`sem`/`prod`;
+  - callables per group.
+- `filter` accepts several conditions (AND-ed) and callables. `filter_rows(df, ...)` is the eager form.
+- `select('-col')` excludes columns, also combined with ranges (`'a:d', '-c'`).
+- "Did you mean ...?" suggestions for misspelled columns in expressions and `select`.
+- String concatenation in expressions (`'name.str.lower() + "@example.com"'`). pandas.eval
+  cannot do it, so such expressions are re-run in Python with the same validation.
+- pandas.eval's math functions (`abs`, `sqrt`, `log10`, ...) also work inside
+  expressions that use `np`/`pd`, e.g. `'np.log(abs(x))'`.
+- `pivot_longer`: `names_sep` and `names_pattern` now split names into several `names_to` columns.
+- `summarise` alias; `Verb`, `Pipeline` and `verb` exported at top level.
+- `DataFrame.map` (pandas >= 2.1 name; `applymap` kept as an alias). `Series` gained
+  reflected arithmetic, logical operators, `all`, `any` and `between`.
+- Property-based tests (Hypothesis) and a security test suite of known escape attempts.
+
+### Fixed
+- **Security:** string expressions could reach `os` through module attributes
+  (`pd.io.common.os...`, `np.lib.format.os...`). They could also call `read_pickle`/`to_pickle`.
+  Expressions are now parsed and checked against an AST allow-list before evaluation.
+- `summarize` silently ignored arithmetic around aggregates (`'mean(x) * 100'` returned `mean(x)`).
+- Ungrouped `summarize` could aggregate the wrong column. A duplicate count column was dropped.
+- Verbs applied after a filter that matched no rows raised `PipeFrameEmptyDataError`. Empty frames now flow through.
+- The documented pipe forms of `pivot`, `pivot_table`, `stack`, `unstack`,
+  `transpose`, `slice_rows` and `ungroup()` raised `TypeError`. They now work both piped and eager.
+- pandas 3 compatibility:
+  - `read_csv` passed `sep` and `delimiter` together;
+  - `read_json` forwarded deprecated arguments;
+  - `fillna(method=...)` was removed;
+  - `stack` warned about `future_stack`;
+  - `separate` produced `NaN` instead of `None` for missing pieces.
+- `pivot_table` and grouped operations no longer emit `observed=` FutureWarnings.
+- `separate(extra="merge")` and `convert=True` behaved incorrectly. Its warnings now point at the caller.
+- `__version__` is read from the installed package metadata instead of a hard-coded string.
+
+### Changed
+- Project management moved to **uv**:
+  - `uv_build` backend;
+  - PEP 735 dependency groups (`test`, `lint`, `notebooks`, `dev`);
+  - committed `uv.lock`;
+  - `setup.py`, `requirements*.txt` and `MANIFEST.in` removed.
+- Linting and formatting moved to **ruff** (replaces black, isort and flake8). `mypy` is clean.
+- CI:
+  - lint/type job;
+  - pytest on Python 3.10 - 3.14 plus Windows and macOS;
+  - a lowest-supported-dependencies job (pandas 2.0, numpy 1.23);
+  - a build smoke test;
+  - publishing via `uv build` and Trusted Publishing.
+- pandas `FutureWarning`s fail the test suite.
+- Added a pre-commit configuration (ruff, uv-lock, basic hygiene hooks).
+
+---
+
 ## [0.2.1] - 2024-02-18
 
 ### Added
@@ -112,28 +198,16 @@ First production-ready release of PipeFrame - a modern data manipulation library
 
 ## Upcoming Releases
 
-### [0.3.0] - Planned for Q2 2024
+### [0.4.0] - Planned
 - Join operations (left_join, inner_join, full_join, anti_join)
-- Window functions (lead, lag, cumsum, rank)
+- Grouped `define` / window functions (lead, lag, cumsum, rank)
 - Time series helpers
-- Enhanced plotting integration
-- Performance optimizations
-- Copy-on-write support
 
-### [0.4.0] - Planned for Q3 2024
-- Lazy evaluation engine
+### Later
+- Lazy evaluation and query optimisation over pipelines
 - Alternative backends (Polars, DuckDB)
-- Parallel processing support
 - SQL generation from pipes
-- Interactive data exploration
-
-### [1.0.0] - Planned for Q4 2024
-- Stable API with backwards compatibility guarantee
-- 100% test coverage
-- Complete documentation site
-- Production deployment examples
-- Performance benchmark suite
-- Community-contributed extensions
+- Stable 1.0 API
 
 ---
 
@@ -146,5 +220,7 @@ For questions, issues, or suggestions:
 
 ---
 
+[0.3.0]: https://github.com/Yasser03/pipeframe/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Yasser03/pipeframe/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Yasser03/pipeframe/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Yasser03/pipeframe/releases/tag/v0.1.0

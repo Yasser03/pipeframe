@@ -12,9 +12,12 @@ Complete guide for installing, developing, and publishing PipeFrame.
 
 ### Basic Installation
 
+Requires Python 3.10+, pandas 2.0+ (pandas 3 supported) and numpy 1.23+.
+
 ```bash
-# Install from PyPI (once published)
+# Install from PyPI
 pip install pipeframe
+uv add pipeframe                  # in a uv-managed project
 
 # With all optional dependencies
 pip install pipeframe[all]
@@ -33,18 +36,20 @@ pip install pipeframe[plot]       # Visualization
 git clone https://github.com/Yasser03/pipeframe.git
 cd pipeframe
 
-# Install in development mode
-pip install -e ".[dev,test]"
+# Create .venv with an editable install and the dev tools
+uv sync
 ```
 
 ### Verify Installation
 
 ```python
 import pipeframe
-print(pipeframe.__version__)  # Should print: 0.2.0
+print(pipeframe.__version__)  # e.g. 0.3.0
+```
 
-# Run quickstart
-python examples/quickstart.py
+```bash
+# Run the quickstart from a source checkout
+uv run python examples/quickstart.py
 ```
 
 ---
@@ -59,59 +64,38 @@ git clone https://github.com/YOUR_USERNAME/pipeframe.git
 cd pipeframe
 ```
 
-### 2. Create Virtual Environment
+### 2. Install uv and Sync
 
 ```bash
-# Using venv
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Using conda
-conda create -n pipeframe python=3.10
-conda activate pipeframe
+curl -LsSf https://astral.sh/uv/install.sh | sh     # see docs.astral.sh/uv for Windows
+uv sync                                             # package + test + lint tools
+uv sync --all-extras --group notebooks              # everything, incl. JupyterLab
 ```
 
-### 3. Install Dependencies
+`uv sync` creates `.venv` and installs the exact versions pinned in
+`uv.lock`. Prefix commands with `uv run`; there is no need to activate the environment.
+
+### 3. Set Up Pre-commit Hooks
 
 ```bash
-# Install in editable mode with all dev dependencies
-pip install -e ".[dev,test,all]"
-
-# Or from requirements
-pip install -r requirements-dev.txt
+uv run pre-commit install
 ```
 
-### 4. Set Up Pre-commit Hooks
+### 4. Run Tests
 
 ```bash
-pre-commit install
+uv run pytest                                  # all tests
+uv run pytest --cov --cov-report=html          # with coverage
+uv run pytest tests/test_basic.py -v           # one file
+uv run --python 3.14 pytest                    # another Python version
 ```
 
-### 5. Run Tests
+### 5. Code Quality Checks
 
 ```bash
-# All tests
-pytest
-
-# With coverage
-pytest --cov=pipeframe --cov-report=html
-
-# Specific test
-pytest tests/test_basic.py -v
-```
-
-### 6. Code Quality Checks
-
-```bash
-# Format code
-black pipeframe/
-isort pipeframe/
-
-# Lint
-flake8 pipeframe/
-
-# Type check
-mypy pipeframe/
+uv run ruff check --fix .      # lint + import sorting
+uv run ruff format .           # format
+uv run mypy                    # type check
 ```
 
 ---
@@ -121,91 +105,57 @@ mypy pipeframe/
 ### Local Build
 
 ```bash
-# Install build tools
-pip install build twine
-
-# Build distribution packages
-python -m build
+uv build
 
 # This creates:
-# - dist/pipeframe-0.2.0-py3-none-any.whl
-# - dist/pipeframe-0.2.0.tar.gz
+# - dist/pipeframe-<version>-py3-none-any.whl
+# - dist/pipeframe-<version>.tar.gz
 ```
 
 ### Test the Build
 
 ```bash
-# Install in clean environment
-python -m venv test_env
-source test_env/bin/activate
-pip install dist/pipeframe-0.2.0-py3-none-any.whl
-
-# Test it works
-python -c "from pipeframe import DataFrame; print('Success!')"
+# Import the wheel in a throwaway environment
+uv run --isolated --no-project --with dist/*.whl \
+    python -c "import pipeframe; print(pipeframe.__version__)"
 ```
 
 ---
 
 ## 🚀 Publishing to PyPI
 
-### First Time Setup
+### Recommended: GitHub Release (Trusted Publishing)
 
-1. **Create PyPI Account**
-   - Go to https://pypi.org/account/register/
-   - Verify your email
-   - Enable 2FA (recommended)
-
-2. **Create API Token**
-   - Go to https://pypi.org/manage/account/
-   - Scroll to API tokens section
-   - Create new token with scope: "Entire account"
-   - Save the token securely!
-
-3. **Configure Token**
-   ```bash
-   # Create/edit ~/.pypirc
-   [pypi]
-   username = __token__
-   password = pypi-YOUR_TOKEN_HERE
-   ```
-
-### Publishing Steps
-
-#### 1. Test on TestPyPI First (Recommended)
+`.github/workflows/publish.yml` builds with `uv build` and uploads with PyPI
+[Trusted Publishing](https://docs.pypi.org/trusted-publishers/). No API token
+is stored anywhere. One-time setup on PyPI: *Manage project → Publishing → Add
+a GitHub publisher* (owner `Yasser03`, repository `pipeframe`, workflow
+`publish.yml`).
 
 ```bash
-# Register on TestPyPI
-# https://test.pypi.org/account/register/
-
-# Upload to TestPyPI
-twine upload --repository testpypi dist/*
-
-# Test install from TestPyPI
-pip install --index-url https://test.pypi.org/simple/ pipeframe
+gh release create v0.3.0 --title "PipeFrame v0.3.0" --notes-file CHANGELOG.md
 ```
 
-#### 2. Publish to PyPI
+### Manual Upload
 
 ```bash
-# Upload to PyPI
-twine upload dist/*
-
-# Verify
-pip install pipeframe
+uv build
+uv publish --index testpypi       # needs a [[tool.uv.index]] entry named testpypi
+uv publish                        # PyPI; prompts for a token, or use UV_PUBLISH_TOKEN
 ```
 
 ### Publishing Checklist
 
 Before publishing, ensure:
 
-- [ ] Version number updated in `pyproject.toml` and `pipeframe/__init__.py`
+- [ ] Version bumped: `uv version --bump minor` (updates `pyproject.toml`; `pipeframe.__version__` reads it)
 - [ ] CHANGELOG.md updated with release notes
-- [ ] All tests passing: `pytest`
-- [ ] Code formatted: `black pipeframe/` and `isort pipeframe/`
+- [ ] All tests passing: `uv run pytest`
+- [ ] Lint and format clean: `uv run ruff check . && uv run ruff format --check .`
 - [ ] Documentation updated
 - [ ] README.md reviewed
 - [ ] LICENSE file present
-- [ ] Git tagged: `git tag v0.2.0 && git push --tags`
+- [ ] Git tagged: `git tag v0.3.0 && git push --tags`
 
 ---
 
@@ -221,20 +171,14 @@ PipeFrame uses semantic versioning (MAJOR.MINOR.PATCH):
 
 ### Update Version
 
-1. **Update version in files:**
-   ```python
-   # pipeframe/__init__.py
-   __version__ = "0.3.0"
-   ```
-   
-   ```toml
-   # pyproject.toml
-   version = "0.3.0"
+1. **Bump the version** (the single source of truth is `pyproject.toml`):
+   ```bash
+   uv version --bump minor        # 0.3.0 -> 0.4.0, also refreshes uv.lock
    ```
 
 2. **Update CHANGELOG.md:**
    ```markdown
-   ## [0.3.0] - 2024-XX-XX
+   ## [0.4.0] - YYYY-MM-DD
    ### Added
    - New feature description
    ```
@@ -242,8 +186,8 @@ PipeFrame uses semantic versioning (MAJOR.MINOR.PATCH):
 3. **Commit and tag:**
    ```bash
    git add .
-   git commit -m "Bump version to 0.3.0"
-   git tag v0.3.0
+   git commit -m "Bump version to 0.4.0"
+   git tag v0.4.0
    git push && git push --tags
    ```
 
@@ -251,44 +195,34 @@ PipeFrame uses semantic versioning (MAJOR.MINOR.PATCH):
 
 ## 🤖 Automated Publishing (GitHub Actions)
 
-### Setup GitHub Secrets
-
-1. Go to your GitHub repo → Settings → Secrets and variables → Actions
-2. Add new secret: `PYPI_API_TOKEN` with your PyPI token
-
 ### Publish on Release
 
-The package is automatically published when you create a GitHub release:
+The package is published automatically when a GitHub release is created (see
+*Trusted Publishing* above):
 
 ```bash
-# Create release on GitHub
-# Or use GitHub CLI:
-gh release create v0.3.0 \
-    --title "PipeFrame v0.3.0" \
-    --notes "Release notes here"
+gh release create v0.4.0 --title "PipeFrame v0.4.0" --notes "Release notes here"
 ```
 
-The GitHub Action (`.github/workflows/publish.yml`) will:
-- Run tests
-- Build the package
-- Upload to PyPI
+`.github/workflows/publish.yml` will:
+- Build the sdist and wheel with `uv build`
+- Smoke-test the wheel
+- Upload to PyPI via Trusted Publishing
+
+Every push and pull request also runs `.github/workflows/tests.yml`. It runs ruff,
+mypy, and pytest on Python 3.10 - 3.14 and on Windows and macOS, plus a job that
+uses the lowest supported pandas and numpy.
 
 ---
 
 ## 📚 Documentation
 
-### Build Documentation Locally
+The documentation is Markdown (`README.md`, `docs/API.md`, `wiki-content/`).
+The notebooks in `examples/` need the notebooks group:
 
 ```bash
-# Install docs dependencies
-pip install -e ".[docs]"
-
-# Build docs
-cd docs
-make html
-
-# View docs
-open _build/html/index.html
+uv sync --group notebooks
+uv run jupyter lab examples/tutorial.ipynb
 ```
 
 ### Deploy Documentation
@@ -306,27 +240,29 @@ Documentation can be hosted on:
 
 ```bash
 # All tests
-pytest
+uv run pytest
 
 # With coverage
-pytest --cov=pipeframe --cov-report=html
+uv run pytest --cov --cov-report=html
 # View coverage: open htmlcov/index.html
 
 # Specific module
-pytest tests/test_basic.py
+uv run pytest tests/test_basic.py
 
 # Specific test
-pytest tests/test_basic.py::TestDataFrame::test_create_dataframe
+uv run pytest tests/test_basic.py::TestDataFrame::test_create_dataframe
 
-# Verbose output
-pytest -v
-
-# Stop on first failure
-pytest -x
-
-# Run in parallel
-pytest -n auto
+# Verbose output / stop on first failure
+uv run pytest -v -x
 ```
+
+The suite contains:
+
+- unit tests (`tests/test_*.py`);
+- property-based tests with Hypothesis (`tests/test_properties.py`);
+- security tests listing known expression-escape attempts (`tests/test_security.py`).
+
+pandas `FutureWarning`s are treated as errors.
 
 ### Writing Tests
 
@@ -341,7 +277,7 @@ class TestNewFeature:
         df = DataFrame({'x': [1, 2, 3]})
         result = df >> new_feature()
         assert len(result) > 0
-    
+
     def test_feature_error(self):
         """Test error handling."""
         df = DataFrame({'x': [1, 2, 3]})
@@ -355,31 +291,24 @@ class TestNewFeature:
 
 ### Common Issues
 
-**Issue: `pip install` fails**
+**Issue: `uv sync` fails with "lockfile needs to be updated"**
 ```bash
-# Upgrade pip
-pip install --upgrade pip setuptools wheel
+uv lock          # pyproject.toml changed; regenerate uv.lock and commit it
 ```
 
 **Issue: Import errors after install**
 ```bash
-# Reinstall in editable mode
-pip uninstall pipeframe
-pip install -e .
+uv sync --reinstall-package pipeframe
 ```
 
-**Issue: Tests fail on import**
+**Issue: Optional feature missing (Excel, Parquet, SQL, plots)**
 ```bash
-# Install test dependencies
-pip install -e ".[test]"
+uv sync --extra parquet          # or: pip install "pipeframe[parquet]"
 ```
 
 **Issue: Version conflicts**
 ```bash
-# Create fresh environment
-python -m venv clean_env
-source clean_env/bin/activate
-pip install pipeframe
+rm -rf .venv && uv sync          # rebuild the environment from uv.lock
 ```
 
 ---
@@ -398,23 +327,16 @@ pip install pipeframe
 # Development workflow
 git clone https://github.com/Yasser03/pipeframe.git
 cd pipeframe
-python -m venv venv && source venv/bin/activate
-pip install -e ".[dev,test]"
-pytest  # Run tests
-black pipeframe/ && isort pipeframe/  # Format
+uv sync                                         # environment
+uv run pytest                                   # tests
+uv run ruff check --fix . && uv run ruff format .   # lint + format
 
 # Publishing workflow
-# 1. Update version in pyproject.toml and __init__.py
+uv version --bump minor                         # 1. bump version
 # 2. Update CHANGELOG.md
-# 3. Commit and tag
-git commit -am "Release v0.3.0"
-git tag v0.3.0
-# 4. Build
-python -m build
-# 5. Publish
-twine upload dist/*
-# 6. Push
+git commit -am "Release v0.4.0" && git tag v0.4.0   # 3. commit and tag
 git push && git push --tags
+gh release create v0.4.0                        # 4. CI builds and publishes
 ```
 
 ---

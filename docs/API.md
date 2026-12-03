@@ -8,6 +8,8 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 
 ## Table of Contents
 
+0. [Verbs and Pipelines](#verbs-and-pipelines)
+
 1. [Core Classes](#core-classes)
    - [DataFrame](#dataframe)
    - [Series](#series)
@@ -35,6 +37,37 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 6. [Column Selection Helpers](#column-selection-helpers)
 7. [I/O Operations](#io-operations)
 8. [Utility Functions](#utility-functions)
+
+---
+
+## Verbs and Pipelines
+
+Every verb (`filter`, `define`, `select`, ...) returns a `Verb`: a reusable,
+printable step. Verbs compose with `>>` into a `Pipeline` before any data is
+involved:
+
+```python
+from pipeframe import Pipeline, Verb, verb
+
+clean = filter('revenue > 0') >> define(margin='profit / revenue')
+clean                 # filter('revenue > 0') >> define(margin='profit / revenue')
+len(clean)            # 2
+clean[0]              # filter('revenue > 0')
+q1 >> clean           # apply to a PipeFrame or plain pandas DataFrame
+```
+
+Custom verbs work piped and eager:
+
+```python
+@verb
+def top_n(df, column, n=5):
+    return df >> arrange(f'-{column}') >> head(n)
+
+df >> top_n('salary', n=3)
+top_n(df, 'salary', n=3)
+```
+
+When a step fails, the exception carries a note naming the step (Python 3.11+).
 
 ---
 
@@ -224,15 +257,17 @@ Grouped data structure for split-apply-combine operations.
 Filter rows based on conditions.
 
 ```python
-filter(condition: str) -> Callable
+filter(*conditions: str | Callable) -> Verb
+filter_rows(df, *conditions) -> DataFrame      # eager form
 ```
 
 **Parameters:**
-- `condition` : str
-  - Boolean expression to filter rows
+- `*conditions` : str or callable
+  - Boolean expressions or functions `df -> boolean Series`. Several conditions are combined with AND.
+  - Missing values (`NA`) in the result count as `False`.
 
 **Returns:**
-- `Callable` : Function that filters a DataFrame
+- `Verb` : Reusable step that filters a DataFrame
 
 **Examples:**
 
@@ -251,10 +286,19 @@ df >> filter('name.str.contains("Alice")')
 
 # Not null
 df >> filter('email.notna()')
+
+# Several conditions (AND) and callables
+df >> filter('age > 30', lambda d: d['salary'] > d['salary'].median())
+
+# Local variables
+min_age, cities = 30, ['NYC', 'LA']
+df >> filter('age > @min_age & city in @cities')
 ```
 
 **Notes:**
-- Uses pandas `eval()` for safe expression evaluation
+- Expressions are validated, then evaluated with pandas `eval()` rules.
+  Expressions that pandas cannot evaluate run in Python with the same allow-list.
+  Examples are `np`/`pd` calls and string concatenation.
 - Supports all pandas comparison operators: `>`, `<`, `>=`, `<=`, `==`, `!=`
 - Use `&` for AND, `|` for OR, `~` for NOT
 - Parentheses group conditions
@@ -528,7 +572,9 @@ summarize(**aggregations) -> Callable
 - `Callable` : Function that aggregates a GroupBy or DataFrame
 
 **Aggregation Functions:**
-- `count()` - Count rows
+- `n()` / `count()` - Count rows
+- `count(col)` - Count non-null values of `col`
+- `n_distinct(col)` / `nunique(col)` - Number of distinct values
 - `sum(col)` - Sum values
 - `mean(col)` - Average
 - `median(col)` - Median
@@ -538,6 +584,14 @@ summarize(**aggregations) -> Callable
 - `var(col)` - Variance
 - `first(col)` - First value
 - `last(col)` - Last value
+- `quantile(col, q)` - Quantile (`q` is a number)
+- `prod`, `sem`, `skew`, `any`, `all`
+
+Aggregates can be combined with arithmetic and can take expressions:
+`'sum(price * qty)'`, `'mean(margin) * 100'`, `'max(x) - min(x)'`,
+`'sum(sales) * @fx_rate'`. A callable receives each group as a DataFrame:
+`top=lambda g: g['score'].nlargest(3).mean()`. Output columns follow the
+argument order.
 
 **Examples:**
 
@@ -572,6 +626,9 @@ df >> group_by('category') >> summarize(
 ) >> define(
     avg_per_item='total / count'
 )
+
+# Or directly, in one step
+df >> group_by('category') >> summarize(avg_per_item='sum(sales) / n()')
 ```
 
 ---
@@ -1117,20 +1174,24 @@ except PipeFrameExpressionError as e:
 
 ## Security Features
 
-PipeFrame validates all expressions to prevent code injection:
+Every string expression (`filter`, `define`, `if_else`, `case_when`,
+`summarize`) is parsed into a Python syntax tree and checked **before**
+evaluation:
 
-**Blocked patterns:**
-- `__import__`
-- `exec()`
-- `eval()`
-- `compile()`
-- `open()`
-- `file()`
+- Only expressions are accepted. Statements, lambdas, comprehensions, f-strings and `:=` are rejected.
+- No dunder or private attributes (`x.__class__`, `df._data`).
+- No builtins (`__import__`, `eval`, `exec`, `open`, `getattr`, ...).
+- No I/O, nested evaluation or global state:
+  - `read_*` and most `to_*` (`to_pickle`, `to_csv`, ...), `tofile`, `save`, `load`;
+  - `eval`, `query`, `pipe`;
+  - plotting and `set_option`.
+- `np` and `pd` are proxies exposing only an allow-list of submodules, such as `np.random`,
+  `np.linalg` and `pd.api.types`. `pd.io.common.os` is unreachable.
+- `@name` values must be data (numbers, strings, dates, lists, arrays, Series).
+  They are captured when the verb is created.
 
-**Safe evaluation:**
-- Uses pandas `eval()` with restricted environment
-- Validates expression syntax
-- Limited namespace access
+Validation is defence in depth, not an OS-level sandbox. Do not evaluate
+expressions from untrusted users.
 
 ---
 
@@ -1223,7 +1284,7 @@ analysis = (sales
         profit='revenue - cost',
         margin='(profit / revenue) * 100'
     )
-    
+
     # Categorization
     >> define(
         customer_segment=case_when(
@@ -1232,7 +1293,7 @@ analysis = (sales
             default='New'
         )
     )
-    
+
     # Aggregation
     >> group_by('product_category', 'quarter', 'customer_segment')
     >> summarize(
@@ -1242,13 +1303,13 @@ analysis = (sales
         num_orders='count()',
         unique_customers='nunique(customer_id)'
     )
-    
+
     # Post-aggregation
     >> define(
         profit_per_order='total_profit / num_orders',
         revenue_per_customer='total_revenue / unique_customers'
     )
-    
+
     # Final formatting
     >> arrange('-total_revenue')
     >> select(

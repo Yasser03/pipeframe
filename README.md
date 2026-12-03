@@ -4,9 +4,11 @@
 
 [![PyPI version](https://img.shields.io/pypi/v/pipeframe.svg)](https://pypi.org/project/pipeframe/)
 [![PyPI downloads](https://img.shields.io/pypi/dm/pipeframe.svg)](https://pypi.org/project/pipeframe/)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Tests](https://github.com/Yasser03/pipeframe/actions/workflows/tests.yml/badge.svg)](https://github.com/Yasser03/pipeframe/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 
 A modern, intuitive data manipulation library for Python that makes your data workflows read like natural language. Built on pandas' robust foundation with a clean, pipe-based syntax inspired by R's dplyr and tidyverse.
 
@@ -41,8 +43,10 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 
 - 🔗 **Pipe Operator `>>`** - Natural method chaining without nested parentheses
 - 📝 **String Expressions** - Write conditions as readable strings: `'age > 30 & salary > 50000'`
-- 🔒 **Security Hardened** - Built-in expression validation prevents code injection
-- 🐼 **Pandas Compatible** - Works seamlessly with existing pandas DataFrames
+- ♻️ **Reusable Pipelines** - `filter(...) >> define(...)` is a value you can name, reuse and inspect
+- 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
+- 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
+- 🧪 **Tested on pandas 2.0 - 3.x** - and numpy 1.23 - 2.x, Python 3.10 - 3.14
 - 🎯 **Type Safe** - Full type hints for excellent IDE support and autocomplete
 - ⚡ **Performance** - Only ~5-15% overhead vs raw pandas
 - 📊 **Rich I/O** - Read/write CSV, Excel, JSON, Parquet, SQL, and more
@@ -57,7 +61,7 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 
 ```bash
 # Basic installation
-pip install pipeframe
+pip install pipeframe        # or: uv add pipeframe
 
 # With all optional dependencies
 pip install pipeframe[all]
@@ -141,6 +145,85 @@ result = (df
 | `summarize()` | Aggregate | `>> summarize(total='sum(sales)', avg='mean(price)')` |
 | `rename()` | Rename columns | `>> rename(customer_id='cid')` |
 | `distinct()` | Unique rows | `>> distinct('product', 'store')` |
+
+---
+
+## ✨ New in 0.3.0
+
+### Reusable pipelines
+
+Verbs are values. Compose them with `>>` *before* you have data, then apply the
+pipeline to as many frames as you like:
+
+```python
+clean = filter('age > 0') >> define(salary_k='salary / 1000') >> arrange('-salary_k')
+clean            # filter('age > 0') >> define(salary_k='salary / 1000') >> arrange('-salary_k')
+
+q1_result = q1 >> clean
+q2_result = q2 >> clean
+report = clean >> group_by('dept') >> summarize(total='sum(salary_k)')
+```
+
+If a step fails, the error says which step and where (Python 3.11+):
+
+```
+PipeFrameExpressionError: Invalid expression: 'salry * 2' - name 'salry' is not defined. Did you mean 'salary'?
+pipeframe: raised in pipeline step 2 of 3: define(z='salry * 2')
+```
+
+### Plain pandas in, PipeFrame out
+
+```python
+import pandas as pd
+
+pd_df = pd.read_parquet('events.parquet')
+pd_df >> filter('country == "UK"') >> head(5)     # no wrapping needed
+```
+
+Any pandas method that PipeFrame doesn't wrap is still available
+(`df.nlargest(3, 'salary')`, `df['name'].str.len()`, ...).
+
+### Local variables with `@`
+
+```python
+min_age = 30
+depts = ['Eng', 'HR']
+df >> filter('age > @min_age', 'dept in @depts')
+```
+
+`@` values are captured when the verb is created, so a reusable pipeline is not
+changed by later reassignments.
+
+### Expressions in `summarize`
+
+```python
+df >> group_by('store') >> summarize(
+    revenue='sum(price * qty)',           # expression inside an aggregate
+    margin_pct='mean(margin) * 100',      # arithmetic on aggregates
+    spread='max(price) - min(price)',
+    n='n()', products='n_distinct(sku)', p90='quantile(price, 0.9)',
+)
+```
+
+### Your own verbs
+
+```python
+from pipeframe import verb
+
+@verb
+def add_bonus(df, rate=0.1):
+    return df >> define(bonus=f'salary * {rate}')
+
+df >> add_bonus(rate=0.2)      # pipe form
+add_bonus(df, rate=0.2)        # eager form
+```
+
+### Column exclusion
+
+```python
+df >> select('-password', '-ssn')
+df >> select('name:age', '-dept')
+```
 
 ---
 
@@ -345,24 +428,37 @@ clean_data = (
 
 ---
 
-## 🔒 Security Features
+## 🔒 Expression Validation
 
-PipeFrame includes built-in security features to prevent code injection:
+String expressions are parsed into a Python syntax tree and checked before
+anything runs:
 
 ```python
-# ✅ Safe expressions are allowed
-df >> define(total='price * quantity')
+# ✅ Allowed: column arithmetic, comparisons, numpy/pandas functions, string methods
+df >> define(total='price * quantity', log_p='np.log(price)', up='name.str.upper()')
 df >> filter('age > 30 & city == "NYC"')
 
-# ❌ Dangerous expressions are blocked
+# ❌ Rejected before execution
 df >> define(bad="__import__('os').system('rm -rf /')")
-# PipeFrameExpressionError: Expression contains dangerous pattern
-
-# All string expressions are validated before execution
-# - Blocks: __import__, exec(), eval(), compile(), open(), file()
-# - Validates expression syntax
-# - Uses pandas' restricted eval environment
+# PipeFrameExpressionError: ... name '__import__' is not allowed
+df >> define(bad="pd.io.common.os.getcwd()")
+# PipeFrameExpressionError: ... module 'pandas.io' is not available
+df >> define(bad="price.to_pickle('x.pkl')")
+# PipeFrameExpressionError: ... attribute 'to_pickle' is not allowed in expressions
 ```
+
+What is checked:
+
+- Only expression syntax is accepted: no lambdas, comprehensions, walrus or f-strings.
+- No private or dunder attributes, and no builtins.
+- No file, pickle or network I/O. That rules out `read_*`, most `to_*`, `tofile` and `save`.
+- No nested evaluation (`eval`, `query`, `pipe`), plotting or option changes.
+- `np` and `pd` are proxies. Only an allow-list of submodules is exposed, such as `np.random`, `np.linalg` and `pd.api.types`.
+- `@variables` must refer to data values (numbers, strings, lists, arrays), not modules or functions.
+
+> ⚠️ Validation is defence in depth, **not a sandbox**. Expressions run in your
+> Python process. Don't evaluate strings from untrusted users without your own
+> review. Please report bypasses privately to the author.
 
 ---
 
@@ -394,6 +490,19 @@ PipeFrame adds minimal overhead while dramatically improving code readability:
 ---
 
 ## 🤝 Contributing
+
+PipeFrame uses [uv](https://docs.astral.sh/uv/) for environments and
+[ruff](https://docs.astral.sh/ruff/) for linting and formatting:
+
+```bash
+git clone https://github.com/Yasser03/pipeframe.git && cd pipeframe
+uv sync                       # creates .venv with the dev tools
+uv run pytest                 # tests
+uv run ruff check --fix .     # lint (+ import sorting)
+uv run ruff format .          # format
+uv run mypy                   # types
+uv run pre-commit install     # optional: run ruff on every commit
+```
 
 We welcome contributions! Here's how you can help:
 
@@ -438,16 +547,17 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 
 ## 📈 Roadmap
 
-### Current (v0.2.0)
+### Current (v0.3.0)
 - ✅ Core verbs and operators
-- ✅ Security hardening
-- ✅ Comprehensive I/O
-- ✅ Reshape operations
-- ✅ Type hints
+- ✅ Reusable, inspectable pipelines and custom `@verb`s
+- ✅ AST-validated expressions with `@variables`
+- ✅ Expression-aware `summarize`
+- ✅ pandas 2.0 - 3.x support
+- ✅ Comprehensive I/O and reshape operations
 
-### Upcoming (v0.3.0)
+### Upcoming (v0.4.0)
 - [ ] Join operations (left_join, inner_join, etc.)
-- [ ] Window functions
+- [ ] Grouped `define` (window functions)
 - [ ] Time series helpers
 - [ ] Enhanced plotting integration
 - [ ] Performance optimizations
