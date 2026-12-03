@@ -5,8 +5,10 @@ Get up and running with PipeFrame in 5 minutes!
 ## Installation
 
 ```bash
-pip install pipeframe
+pip install pipeframe     # or: uv add pipeframe
 ```
+
+Requires Python 3.10+ and pandas 2.0+ (pandas 3 supported).
 
 ## Your First Pipeline
 
@@ -50,7 +52,17 @@ df >> filter('age > 30 & salary > 50000')
 df >> define(bonus='salary * 0.1')
 ```
 
-### 3. Essential Verbs
+### 3. Reusable Pipelines
+
+Chain verbs without data to get a pipeline you can reuse:
+
+```python
+top_earners = filter('age > 30') >> arrange('-salary') >> head(3)
+df >> top_earners
+pandas_df >> top_earners    # plain pandas works too
+```
+
+### 4. Essential Verbs
 
 | Verb | What It Does |
 |------|--------------|

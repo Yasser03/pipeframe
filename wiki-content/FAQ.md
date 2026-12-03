@@ -12,7 +12,7 @@ PipeFrame doesn't replace pandas - it enhances it! benefits:
 - **More Readable**: Workflows read like natural language
 - **Less Nesting**: No more deeply nested function calls
 - **Easier to Learn**: Consistent verb-based API
-- **100% Compatible**: Works seamlessly with pandas
+- **Compatible**: Pipe plain pandas DataFrames, and call any pandas method on PipeFrame ones
 
 You can mix PipeFrame and pandas freely in the same code.
 
@@ -38,14 +38,14 @@ pip install pipeframe
 ### What are the dependencies?
 
 Core dependencies:
-- pandas >= 1.5.0
-- numpy >= 1.21.0
+- pandas >= 2.0 (pandas 3 is supported)
+- numpy >= 1.23
 
 Optional dependencies available through extras like `pip install pipeframe[excel]`.
 
-### Can I use PipeFrame with Python 3.7?
+### Which Python versions are supported?
 
-No, PipeFrame requires Python 3.8 or higher.
+Python 3.10 or higher. Python 3.10 - 3.14 are tested on every change.
 
 ---
 
@@ -60,23 +60,26 @@ df >> filter('x > 5')
 # "Take df, THEN filter where x > 5"
 ```
 
-### Can I use pandas methods with PipeFrame
+### Can I use pandas methods with PipeFrame?
 
-?
-
-Absolutely! PipeFrame DataFrames are pandas DataFrames:
+Absolutely! A PipeFrame `DataFrame` wraps a pandas DataFrame. Every pandas
+method that PipeFrame doesn't wrap itself is forwarded to pandas, and plain
+pandas DataFrames can be piped directly:
 
 ```python
-from pipeframe import DataFrame
+import pandas as pd
+from pipeframe import DataFrame, filter, select
 
 df = DataFrame({'x': [1, 2, 3]})
 
-# Mix PipeFrame and pandas
-result = (df
-    >> filter('x > 1')  # PipeFrame
-    .reset_index(drop=True)  # pandas
-    >> select('x')  # PipeFrame
-)
+# Mix PipeFrame and pandas (note the parentheses around the pipe)
+result = (df >> filter('x > 1')).reset_index(drop=True) >> select('x')
+
+# Plain pandas in, PipeFrame out
+pd.DataFrame({'x': [1, 2, 3]}) >> filter('x > 1')
+
+# Back to pandas when a library needs it
+result.to_pandas()
 ```
 
 ### How do I debug a pipeline?
@@ -158,7 +161,9 @@ df >> select('-id', '-temp')
 
 ### Is PipeFrame slower than pandas?
 
-PipeFrame has minimal overhead. It's built on pandas, so most operations are just as fast. The pipe operator adds negligible overhead (<1%).
+PipeFrame has small overhead. Every verb is a thin layer over a pandas
+operation, so the cost per verb is roughly constant and matters mainly for
+tiny frames. Use `profile_pipeline` to time each step of your own pipeline.
 
 ### Can I use PipeFrame with large datasets?
 
@@ -180,33 +185,42 @@ result = ddf.compute() >> filter('x > 5') >> select('a', 'b')
 
 ## Errors & Troubleshooting
 
-### I get "AttributeError: 'DataFrame' object has no attribute '>>'"
+### Do I need to convert pandas DataFrames first?
 
-Make sure you're using PipeFrame's DataFrame:
-
-```python
-# Wrong
-import pandas as pd
-df = pd.DataFrame(...)  # Regular pandas DataFrame
-
-# Right
-from pipeframe import DataFrame
-df = DataFrame(...)  # PipeFrame DataFrame
-```
-
-Or convert:
+No. Since 0.3.0, `pandas_df >> filter(...)` works directly and returns a
+PipeFrame `DataFrame`. Converting explicitly is still possible:
 
 ```python
 from pipeframe import DataFrame
 df = DataFrame(pandas_df)
+pandas_again = df.to_pandas()
 ```
+
+### I get "'Verb' object has no attribute ..." or "requires a verb or callable"
+
+The right-hand side of `>>` must be a verb or a function. A common cause is
+calling a pandas method on a verb instead of on the result:
+
+```python
+df >> filter('x > 1').head()      # ✗ .head() is applied to the verb
+(df >> filter('x > 1')).head()    # ✓
+df >> filter('x > 1') >> head()   # ✓
+```
+
+### An error says "Did you mean ...?"
+
+Column names are checked. A misspelled column in an expression or in
+`select()` raises an error that suggests the closest existing column.
 
 ### My filter expression doesn't work
 
 Check for:
-- String columns need quotes: `'name == "Alice"'`
-- Use `&` not `and`, `|` not `or`
+- String values need quotes: `'name == "Alice"'`
+- Combine conditions with `&` / `|` (or `and` / `or`) and use parentheses when in doubt
 - Column names with spaces need backticks: `` `column name` ``
+- Local Python variables need `@`: `'age > @min_age'`
+- Expressions are validated. File I/O, private attributes (`__class__`) and
+  builtins such as `open` or `eval` are rejected on purpose.
 
 ### How do I handle missing values in expressions?
 
@@ -224,11 +238,13 @@ df >> define(column='column.fillna(0)') >> filter('column > 0')
 
 ### Can I use PipeFrame in Jupyter notebooks?
 
-Yes! PipeFrame works great in Jupyter. DataFrames display exactly like pandas DataFrames.
+Yes! PipeFrame works great in Jupyter. DataFrames render as the same HTML tables as pandas.
+The tutorials in `examples/` are notebooks. Install the notebook tools with
+`uv sync --group notebooks`.
 
 ### Does PipeFrame work with plotting libraries?
 
-Yes! Since PipeFrame DataFrames are pandas DataFrames:
+Yes! pandas' `.plot()` is available on PipeFrame DataFrames:
 
 ```python
 import matplotlib.pyplot as plt
@@ -246,9 +262,9 @@ Absolutely:
 from sklearn.model_selection import train_test_split
 from pipeframe import *
 
-# Prepare data
-X = data >> select('-target')
-y = data >> select('target')
+# Prepare data (convert to pandas for third-party libraries)
+X = (data >> select('-target')).to_pandas()
+y = data['target'].to_pandas()
 
 X_train, X_test, y_train, y_test = train_test_split(X, y)
 ```

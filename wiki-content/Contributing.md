@@ -47,32 +47,31 @@ git clone https://github.com/YOUR_USERNAME/pipeframe.git
 cd pipeframe
 ```
 
-### 2. Create Virtual Environment
+### 2. Install uv
+
+PipeFrame is managed with [uv](https://docs.astral.sh/uv/). It installs Python,
+creates the virtual environment and keeps `uv.lock` in sync.
 
 ```bash
-# Using venv
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-
-# Using conda
-conda create -n pipeframe python=3.10
-conda activate pipeframe
+curl -LsSf https://astral.sh/uv/install.sh | sh     # macOS / Linux
+# Windows: powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-### 3. Install Development Dependencies
+### 3. Create the Development Environment
 
 ```bash
-# Install package in editable mode with dev dependencies
-pip install -e ".[dev,test]"
-
-# Or install from requirements
-pip install -r requirements-dev.txt
+uv sync                          # .venv with the package (editable) + test & lint tools
+uv sync --group notebooks        # optionally add JupyterLab + matplotlib for the tutorials
+uv sync --all-extras             # optionally add Excel / Parquet / SQL / plotting support
 ```
+
+Run any command inside the environment with `uv run <command>`; there is no
+need to activate it. To try another Python version: `uv run --python 3.10 pytest`.
 
 ### 4. Set Up Pre-commit Hooks
 
 ```bash
-pre-commit install
+uv run pre-commit install        # ruff + lockfile checks on every commit
 ```
 
 ---
@@ -100,30 +99,40 @@ Follow these guidelines:
 
 ```bash
 # Run all tests
-pytest
+uv run pytest
 
 # Run with coverage
-pytest --cov=pipeframe --cov-report=html
+uv run pytest --cov --cov-report=html
 
-# Run specific test
-pytest tests/test_dataframe.py::test_filter
+# Run a specific test
+uv run pytest tests/test_verbs.py::test_compose_reusable_pipeline
+
+# Check the lowest supported dependency versions (pandas 2.0, numpy 1.23)
+uv venv --python 3.10 .venv-lowest
+VIRTUAL_ENV=.venv-lowest uv pip install --resolution lowest-direct -e . --group test
+.venv-lowest/bin/pytest
 ```
 
-### 4. Format Code
+pytest turns pandas `FutureWarning`s into errors, so new code must not rely on
+deprecated pandas behaviour.
+
+### 4. Lint, Format and Type-check
 
 ```bash
-# Format with black
-black pipeframe/
-
-# Sort imports
-isort pipeframe/
-
-# Lint
-flake8 pipeframe/
-
-# Type check
-mypy pipeframe/
+uv run ruff check --fix .     # lint + import sorting (replaces flake8 and isort)
+uv run ruff format .          # formatting (replaces black)
+uv run mypy                   # type check
 ```
+
+### Managing Dependencies
+
+```bash
+uv add "pyarrow>=12" --optional parquet     # runtime extra
+uv add --group test pytest-xdist             # development-only tool
+uv lock --upgrade-package pandas             # refresh one locked package
+```
+
+Always commit `pyproject.toml` and `uv.lock` together.
 
 ### 5. Commit Changes
 
@@ -158,10 +167,12 @@ Then create a Pull Request on GitHub with:
 
 ### Python Style
 
-- Follow PEP 8
-- Use Black for formatting (line length: 100)
-- Use isort for import sorting
-- Type hints required for public APIs
+- Follow PEP 8. `ruff format` handles formatting (line length: 100).
+- `ruff check` handles linting and import sorting. The configuration is in `pyproject.toml`.
+- Type hints are required for public APIs.
+- New verbs should return `Verb` objects. Use the `@verb` decorator, or follow `pipeframe/verbs/manipulate.py`.
+- New string-expression features must go through `pipeframe/core/expressions.py`.
+  Add escape attempts to `tests/test_security.py`.
 
 ### Docstrings
 
@@ -275,7 +286,7 @@ class TestDataFrame:
 ### What We Look For
 
 - ✅ Tests pass
-- ✅ Code is formatted (black, isort)
+- ✅ `ruff check`, `ruff format --check` and `mypy` pass
 - ✅ Type hints present
 - ✅ Docstrings complete
 - ✅ No breaking changes (or clearly documented)

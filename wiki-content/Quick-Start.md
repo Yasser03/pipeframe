@@ -28,10 +28,13 @@ print(result)
 **Output:**
 ```
       name  salary department
-0  Charlie   70000      Sales
+2  Charlie   70000      Sales
 1      Bob   60000         IT
-2    David   55000         IT
+3    David   55000         IT
 ```
+
+Like pandas, rows keep their original index labels. Add
+`.reset_index(drop=True)` if you want `0, 1, 2`.
 
 ## Core Concepts
 
@@ -49,7 +52,9 @@ df >> filter('x > 5')  # Take df, THEN filter where x > 5
 from pipeframe import *
 ```
 
-This imports all data manipulation functions.
+This imports all data manipulation functions. Note that it replaces Python's
+built-in `filter` with PipeFrame's verb. If you need the built-in, import
+names explicitly: `from pipeframe import DataFrame, select, arrange`.
 
 ### 3. String Expressions
 
@@ -58,6 +63,23 @@ Most operations use simple string expressions:
 ```python
 df >> filter('age > 30 & salary > 50000')
 df >> define(bonus='salary * 0.1')
+
+# Refer to Python variables with @
+min_age = 30
+df >> filter('age > @min_age')
+```
+
+### 4. Pipelines Are Reusable
+
+Verbs can be chained *without* data. The result is a pipeline you can name,
+print and apply to any number of DataFrames, including plain pandas ones:
+
+```python
+senior_staff = filter('age > 30') >> select('name', 'salary') >> arrange('-salary')
+print(senior_staff)   # filter('age > 30') >> select('name', 'salary') >> arrange('-salary')
+
+df >> senior_staff
+other_df >> senior_staff
 ```
 
 ## Common Operations

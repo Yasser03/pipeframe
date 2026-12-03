@@ -2,8 +2,9 @@
 
 ## Requirements
 
-- Python 3.8 or higher
-- pip (Python package manager)
+- Python 3.10 or higher (3.10 - 3.14 are tested)
+- pandas 2.0 or higher (pandas 3 is supported) and numpy 1.23 or higher
+- pip or [uv](https://docs.astral.sh/uv/)
 
 ## Basic Installation
 
@@ -13,13 +14,19 @@ Install PipeFrame using pip:
 pip install pipeframe
 ```
 
+Or add it to a [uv](https://docs.astral.sh/uv/)-managed project:
+
+```bash
+uv add pipeframe
+```
+
 That's it! You're ready to use PipeFrame.
 
 ## Verify Installation
 
 ```python
 import pipeframe
-print(pipeframe.__version__)  # Should print: 0.2.0
+print(pipeframe.__version__)  # e.g. 0.3.0
 ```
 
 ## Optional Dependencies
@@ -33,6 +40,8 @@ pip install pipeframe[excel]
 ```
 
 Includes: `openpyxl`, `xlrd`
+
+With uv, use `uv add "pipeframe[excel]"` for this and the other extras.
 
 ### Parquet Support
 
@@ -73,13 +82,14 @@ For contributing to PipeFrame:
 git clone https://github.com/Yasser03/pipeframe.git
 cd pipeframe
 
-# Create virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+# Create .venv with an editable install plus test and lint tools (needs uv)
+uv sync
 
-# Install in editable mode with dev dependencies
-pip install -e ".[dev,test]"
+# Check everything works
+uv run pytest
 ```
+
+See [Contributing](Contributing) for the full workflow (ruff, mypy, pre-commit).
 
 ## Upgrading
 
@@ -87,6 +97,8 @@ To upgrade to the latest version:
 
 ```bash
 pip install --upgrade pipeframe
+# or, in a uv project
+uv lock --upgrade-package pipeframe && uv sync
 ```
 
 ## Uninstalling

@@ -4,9 +4,7 @@
 
 PipeFrame is a modern, intuitive data manipulation library for Python that makes your data workflows read like natural language. Built on pandas' robust foundation with a clean, pipe-based syntax inspired by R's dplyr and tidyverse.
 
-## Quick
-
- Links
+## Quick Links
 
 - 📦 **[Installation](Installation)** - Get started in seconds
 - 🚀 **[Quick Start](Quick-Start)** - Your first pipeline in 5 minutes
@@ -18,8 +16,10 @@ PipeFrame is a modern, intuitive data manipulation library for Python that makes
 ## Installation
 
 ```bash
-pip install pipeframe
+pip install pipeframe     # or: uv add pipeframe
 ```
+
+Requires Python 3.10+ and pandas 2.0+ (pandas 3 supported).
 
 ## Example
 
@@ -41,9 +41,11 @@ result = (df
 
 - 🔗 **Intuitive Pipe Operator** (`>>`) - Chain operations naturally
 - 📊 **dplyr-Style Verbs** - `filter()`, `select()`, `mutate()`, and more
-- 🐼 **100% Pandas Compatible** - Built on pandas, works with pandas
+- ♻️ **Reusable Pipelines** - `clean = filter(...) >> define(...)` is a value you can apply to many tables
+- 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s; every pandas method still works
+- 🔒 **Validated Expressions** - String expressions are checked against an allow-list before they run
 - 🎯 **Readable Syntax** - Code that reads like English
-- 🚀 **Production Ready** - Tested, documented, type-hinted
+- 🚀 **Tested** - pandas 2.0 - 3.x, Python 3.10 - 3.14, type-hinted
 
 ## Resources
 
