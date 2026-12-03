@@ -8,11 +8,12 @@ the power of the pipe operator.
 
 Basic usage:
     >>> from pipeframe import *
-    >>> result = (df
-    ...     >> filter('age > 21')
-    ...     >> group_by('city')
-    ...     >> summarize(avg_income='mean(income)')
-    ...     >> arrange('-avg_income')
+    >>> result = (
+    ...     df
+    ...     >> filter("age > 21")
+    ...     >> group_by("city")
+    ...     >> summarize(avg_income="mean(income)")
+    ...     >> arrange("-avg_income")
     ... )
 
 Core verbs:
@@ -33,8 +34,37 @@ __license__ = "MIT"
 
 # Core data structures
 from .core.dataframe import DataFrame
-from .core.series import Series
 from .core.index import Index
+from .core.series import Series
+
+# I/O operations
+from .io.readers import (
+    read_clipboard,
+    read_csv,
+    read_excel,
+    read_feather,
+    read_html,
+    read_json,
+    read_parquet,
+    read_sql,
+    read_sql_query,
+    read_sql_table,
+    read_tsv,
+    to_csv,
+    to_excel,
+    to_json,
+    to_parquet,
+)
+
+# Utility operations
+from .utils.helpers import (
+    Snapshot,
+    peek,
+    profile_pipeline,
+)
+
+# GroupBy
+from .verbs.groupby import GroupBy
 
 # Core verbs
 from .verbs.manipulate import (
@@ -65,16 +95,6 @@ from .verbs.manipulate import (
     ungroup,
 )
 
-# Utility operations
-from .utils.helpers import (
-    Snapshot,
-    peek,
-    profile_pipeline,
-)
-
-# GroupBy
-from .verbs.groupby import GroupBy
-
 # Reshape operations
 from .verbs.reshape import (
     gather,
@@ -89,25 +109,6 @@ from .verbs.reshape import (
     transpose,
     unite,
     unstack,
-)
-
-# I/O operations
-from .io.readers import (
-    read_clipboard,
-    read_csv,
-    read_excel,
-    read_feather,
-    read_html,
-    read_json,
-    read_parquet,
-    read_sql,
-    read_sql_query,
-    read_sql_table,
-    read_tsv,
-    to_csv,
-    to_excel,
-    to_json,
-    to_parquet,
 )
 
 # Export public interface

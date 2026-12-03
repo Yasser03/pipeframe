@@ -8,14 +8,13 @@ This module provides functions for reshaping DataFrames, including:
 - Tidyr-style reshaping operations
 """
 
-from typing import Any, Callable, List, Optional, Union
-from functools import partial
+from collections.abc import Callable
+from typing import Any
 
 import pandas as pd
 
 from ..core.dataframe import DataFrame
-from ..exceptions import PipeFrameValueError, PipeFrameColumnError
-
+from ..exceptions import PipeFrameColumnError, PipeFrameValueError
 
 # ============================================================================
 # Pivot Operations
@@ -23,11 +22,11 @@ from ..exceptions import PipeFrameValueError, PipeFrameColumnError
 
 
 def _pivot_wider_impl(
-    df: Union[DataFrame, pd.DataFrame],
-    id_cols: Optional[Union[str, List[str]]] = None,
-    names_from: Union[str, List[str]] = None,
-    values_from: Union[str, List[str]] = None,
-    values_fill: Optional[Any] = None,
+    df: DataFrame | pd.DataFrame,
+    id_cols: str | list[str] | None = None,
+    names_from: str | list[str] = None,
+    values_from: str | list[str] = None,
+    values_fill: Any | None = None,
     names_sep: str = "_",
     names_prefix: str = "",
 ) -> DataFrame:
@@ -69,17 +68,15 @@ def _pivot_wider_impl(
     Examples
     --------
     >>> # Long format
-    >>> df = DataFrame({
-    ...     'id': [1, 1, 2, 2],
-    ...     'measure': ['height', 'weight', 'height', 'weight'],
-    ...     'value': [170, 70, 180, 80]
-    ... })
-    >>> # Convert to wide format
-    >>> wide = df >> pivot_wider(
-    ...     id_cols='id',
-    ...     names_from='measure',
-    ...     values_from='value'
+    >>> df = DataFrame(
+    ...     {
+    ...         "id": [1, 1, 2, 2],
+    ...         "measure": ["height", "weight", "height", "weight"],
+    ...         "value": [170, 70, 180, 80],
+    ...     }
     ... )
+    >>> # Convert to wide format
+    >>> wide = df >> pivot_wider(id_cols="id", names_from="measure", values_from="value")
     >>> print(wide)
     #    id  height  weight
     # 0   1     170      70
@@ -143,10 +140,10 @@ def _pivot_wider_impl(
 
 
 def pivot_wider(
-    id_cols: Optional[Union[str, List[str]]] = None,
-    names_from: Union[str, List[str]] = None,
-    values_from: Union[str, List[str]] = None,
-    values_fill: Optional[Any] = None,
+    id_cols: str | list[str] | None = None,
+    names_from: str | list[str] = None,
+    values_from: str | list[str] = None,
+    values_fill: Any | None = None,
     names_sep: str = "_",
     names_prefix: str = "",
 ) -> Callable:
@@ -160,7 +157,7 @@ def pivot_wider(
 
     Examples
     --------
-    >>> df >> pivot_wider(id_cols='id', names_from='measure', values_from='value')
+    >>> df >> pivot_wider(id_cols="id", names_from="measure", values_from="value")
     """
     return lambda df: _pivot_wider_impl(
         df, id_cols, names_from, values_from, values_fill, names_sep, names_prefix
@@ -168,14 +165,14 @@ def pivot_wider(
 
 
 def _pivot_longer_impl(
-    df: Union[DataFrame, pd.DataFrame],
-    cols: Union[str, List[str], None] = None,
+    df: DataFrame | pd.DataFrame,
+    cols: str | list[str] | None = None,
     cols_vary: str = "fastest",
     names_to: str = "variable",
     values_to: str = "value",
     names_prefix: str = "",
-    names_sep: Optional[str] = None,
-    names_pattern: Optional[str] = None,
+    names_sep: str | None = None,
+    names_pattern: str | None = None,
     values_drop_na: bool = False,
 ) -> DataFrame:
     """
@@ -213,17 +210,9 @@ def _pivot_longer_impl(
     Examples
     --------
     >>> # Wide format
-    >>> df = DataFrame({
-    ...     'id': [1, 2],
-    ...     'height': [170, 180],
-    ...     'weight': [70, 80]
-    ... })
+    >>> df = DataFrame({"id": [1, 2], "height": [170, 180], "weight": [70, 80]})
     >>> # Convert to long format
-    >>> long = df >> pivot_longer(
-    ...     cols=['height', 'weight'],
-    ...     names_to='measure',
-    ...     values_to='value'
-    ... )
+    >>> long = df >> pivot_longer(cols=["height", "weight"], names_to="measure", values_to="value")
     >>> print(long)
     #    id  measure  value
     # 0   1   height    170
@@ -276,13 +265,13 @@ def _pivot_longer_impl(
 
 
 def pivot_longer(
-    cols: Union[str, List[str], None] = None,
+    cols: str | list[str] | None = None,
     cols_vary: str = "fastest",
     names_to: str = "variable",
     values_to: str = "value",
     names_prefix: str = "",
-    names_sep: Optional[str] = None,
-    names_pattern: Optional[str] = None,
+    names_sep: str | None = None,
+    names_pattern: str | None = None,
     values_drop_na: bool = False,
 ) -> Callable:
     """
@@ -295,7 +284,7 @@ def pivot_longer(
 
     Examples
     --------
-    >>> df >> pivot_longer(cols=['Q1', 'Q2'], names_to='quarter', values_to='sales')
+    >>> df >> pivot_longer(cols=["Q1", "Q2"], names_to="quarter", values_to="sales")
     """
     return lambda df: _pivot_longer_impl(
         df,
@@ -311,10 +300,10 @@ def pivot_longer(
 
 
 def pivot(
-    df: Union[DataFrame, pd.DataFrame],
-    index: Optional[Union[str, List[str]]] = None,
-    columns: Optional[Union[str, List[str]]] = None,
-    values: Optional[Union[str, List[str]]] = None,
+    df: DataFrame | pd.DataFrame,
+    index: str | list[str] | None = None,
+    columns: str | list[str] | None = None,
+    values: str | list[str] | None = None,
 ) -> DataFrame:
     """
     Pivot DataFrame (pandas-style).
@@ -339,12 +328,14 @@ def pivot(
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'date': ['2024-01', '2024-01', '2024-02', '2024-02'],
-    ...     'type': ['A', 'B', 'A', 'B'],
-    ...     'value': [10, 20, 30, 40]
-    ... })
-    >>> pivoted = df >> pivot(index='date', columns='type', values='value')
+    >>> df = DataFrame(
+    ...     {
+    ...         "date": ["2024-01", "2024-01", "2024-02", "2024-02"],
+    ...         "type": ["A", "B", "A", "B"],
+    ...         "value": [10, 20, 30, 40],
+    ...     }
+    ... )
+    >>> pivoted = df >> pivot(index="date", columns="type", values="value")
     """
     if isinstance(df, DataFrame):
         data = df._data
@@ -356,12 +347,12 @@ def pivot(
 
 
 def pivot_table(
-    df: Union[DataFrame, pd.DataFrame],
-    values: Optional[Union[str, List[str]]] = None,
-    index: Optional[Union[str, List[str]]] = None,
-    columns: Optional[Union[str, List[str]]] = None,
-    aggfunc: Union[str, List[str], callable] = "mean",
-    fill_value: Optional[Any] = None,
+    df: DataFrame | pd.DataFrame,
+    values: str | list[str] | None = None,
+    index: str | list[str] | None = None,
+    columns: str | list[str] | None = None,
+    aggfunc: str | list[str] | Callable = "mean",
+    fill_value: Any | None = None,
     margins: bool = False,
     dropna: bool = True,
     margins_name: str = "All",
@@ -397,17 +388,16 @@ def pivot_table(
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'date': ['2024-01', '2024-01', '2024-02', '2024-02'],
-    ...     'category': ['A', 'B', 'A', 'B'],
-    ...     'sales': [100, 150, 200, 250],
-    ...     'units': [10, 15, 20, 25]
-    ... })
+    >>> df = DataFrame(
+    ...     {
+    ...         "date": ["2024-01", "2024-01", "2024-02", "2024-02"],
+    ...         "category": ["A", "B", "A", "B"],
+    ...         "sales": [100, 150, 200, 250],
+    ...         "units": [10, 15, 20, 25],
+    ...     }
+    ... )
     >>> table = df >> pivot_table(
-    ...     values=['sales', 'units'],
-    ...     index='date',
-    ...     columns='category',
-    ...     aggfunc='sum'
+    ...     values=["sales", "units"], index="date", columns="category", aggfunc="sum"
     ... )
     """
     if isinstance(df, DataFrame):
@@ -436,12 +426,12 @@ def pivot_table(
 
 
 def _melt_impl(
-    df: Union[DataFrame, pd.DataFrame],
-    id_vars: Optional[Union[str, List[str]]] = None,
-    value_vars: Optional[Union[str, List[str]]] = None,
+    df: DataFrame | pd.DataFrame,
+    id_vars: str | list[str] | None = None,
+    value_vars: str | list[str] | None = None,
     var_name: str = "variable",
     value_name: str = "value",
-    col_level: Optional[Union[int, str]] = None,
+    col_level: int | str | None = None,
     ignore_index: bool = True,
 ) -> DataFrame:
     """
@@ -471,12 +461,8 @@ def _melt_impl(
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'id': [1, 2],
-    ...     'A': [10, 20],
-    ...     'B': [30, 40]
-    ... })
-    >>> melted = df >> melt(id_vars='id', var_name='letter', value_name='number')
+    >>> df = DataFrame({"id": [1, 2], "A": [10, 20], "B": [30, 40]})
+    >>> melted = df >> melt(id_vars="id", var_name="letter", value_name="number")
     """
     if isinstance(df, DataFrame):
         data = df._data
@@ -497,11 +483,11 @@ def _melt_impl(
 
 
 def melt(
-    id_vars: Optional[Union[str, List[str]]] = None,
-    value_vars: Optional[Union[str, List[str]]] = None,
+    id_vars: str | list[str] | None = None,
+    value_vars: str | list[str] | None = None,
     var_name: str = "variable",
     value_name: str = "value",
-    col_level: Optional[Union[int, str]] = None,
+    col_level: int | str | None = None,
     ignore_index: bool = True,
 ) -> Callable:
     """
@@ -514,7 +500,7 @@ def melt(
 
     Examples
     --------
-    >>> df >> melt(id_vars='id', var_name='letter', value_name='number')
+    >>> df >> melt(id_vars="id", var_name="letter", value_name="number")
     """
     return lambda df: _melt_impl(
         df, id_vars, value_vars, var_name, value_name, col_level, ignore_index
@@ -526,7 +512,7 @@ gather = melt
 
 
 def stack(
-    df: Union[DataFrame, pd.DataFrame], level: Union[int, str, List] = -1, dropna: bool = True
+    df: DataFrame | pd.DataFrame, level: int | str | list = -1, dropna: bool = True
 ) -> DataFrame:
     """
     Stack DataFrame columns into rows.
@@ -547,10 +533,7 @@ def stack(
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'A': [1, 2],
-    ...     'B': [3, 4]
-    ... })
+    >>> df = DataFrame({"A": [1, 2], "B": [3, 4]})
     >>> stacked = df >> stack()
     """
     if isinstance(df, DataFrame):
@@ -563,9 +546,9 @@ def stack(
 
 
 def unstack(
-    df: Union[DataFrame, pd.DataFrame],
-    level: Union[int, str, List] = -1,
-    fill_value: Optional[Any] = None,
+    df: DataFrame | pd.DataFrame,
+    level: int | str | list = -1,
+    fill_value: Any | None = None,
 ) -> DataFrame:
     """
     Unstack DataFrame rows into columns.
@@ -608,9 +591,9 @@ spread = pivot_wider
 
 
 def _separate_impl(
-    df: Union[DataFrame, pd.DataFrame],
+    df: DataFrame | pd.DataFrame,
     col: str,
-    into: List[str],
+    into: list[str],
     sep: str = r"\s+",
     remove: bool = True,
     convert: bool = False,
@@ -653,10 +636,8 @@ def _separate_impl(
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'name': ['John Doe', 'Jane Smith', 'Bob Jones']
-    ... })
-    >>> separated = df >> separate('name', into=['first', 'last'], sep=' ')
+    >>> df = DataFrame({"name": ["John Doe", "Jane Smith", "Bob Jones"]})
+    >>> separated = df >> separate("name", into=["first", "last"], sep=" ")
     >>> print(separated)
     #    first   last
     # 0   John    Doe
@@ -698,7 +679,7 @@ def _separate_impl(
         if fill == "warn":
             import warnings
 
-            warnings.warn(f"Fewer values than expected columns. Filling with None.")
+            warnings.warn("Fewer values than expected columns. Filling with None.")
         # Add missing columns
         for i in range(split_data.shape[1], len(into)):
             split_data[i] = None
@@ -723,7 +704,7 @@ def _separate_impl(
 
 def separate(
     col: str,
-    into: List[str],
+    into: list[str],
     sep: str = r"\s+",
     remove: bool = True,
     convert: bool = False,
@@ -740,15 +721,15 @@ def separate(
 
     Examples
     --------
-    >>> df >> separate('full_name', into=['first', 'last'], sep=' ')
+    >>> df >> separate("full_name", into=["first", "last"], sep=" ")
     """
     return lambda df: _separate_impl(df, col, into, sep, remove, convert, extra, fill)
 
 
 def _unite_impl(
-    df: Union[DataFrame, pd.DataFrame],
+    df: DataFrame | pd.DataFrame,
     col: str,
-    columns: List[str],
+    columns: list[str],
     sep: str = "_",
     remove: bool = True,
     na_rm: bool = False,
@@ -785,12 +766,8 @@ def _unite_impl(
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'year': [2024, 2024, 2024],
-    ...     'month': [1, 2, 3],
-    ...     'day': [15, 20, 10]
-    ... })
-    >>> united = df >> unite('date', ['year', 'month', 'day'], sep='-')
+    >>> df = DataFrame({"year": [2024, 2024, 2024], "month": [1, 2, 3], "day": [15, 20, 10]})
+    >>> united = df >> unite("date", ["year", "month", "day"], sep="-")
     >>> print(united)
     #          date
     # 0  2024-1-15
@@ -824,7 +801,7 @@ def _unite_impl(
 
 def unite(
     col: str,
-    columns: List[str],
+    columns: list[str],
     sep: str = "_",
     remove: bool = True,
     na_rm: bool = False,
@@ -839,7 +816,7 @@ def unite(
 
     Examples
     --------
-    >>> df >> unite('date', ['year', 'month', 'day'], sep='-')
+    >>> df >> unite("date", ["year", "month", "day"], sep="-")
     """
     return lambda df: _unite_impl(df, col, columns, sep, remove, na_rm)
 
@@ -849,7 +826,7 @@ def unite(
 # ============================================================================
 
 
-def transpose(df: Union[DataFrame, pd.DataFrame]) -> DataFrame:
+def transpose(df: DataFrame | pd.DataFrame) -> DataFrame:
     """
     Transpose DataFrame (swap rows and columns).
 
@@ -865,10 +842,7 @@ def transpose(df: Union[DataFrame, pd.DataFrame]) -> DataFrame:
 
     Examples
     --------
-    >>> df = DataFrame({
-    ...     'A': [1, 2, 3],
-    ...     'B': [4, 5, 6]
-    ... })
+    >>> df = DataFrame({"A": [1, 2, 3], "B": [4, 5, 6]})
     >>> transposed = df >> transpose()
     """
     if isinstance(df, DataFrame):

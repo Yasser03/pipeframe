@@ -5,12 +5,11 @@ This module provides a Series class that wraps pandas Series and integrates
 with the PipeFrame ecosystem.
 """
 
-from typing import Any, Callable, List, Optional, Union
+from collections.abc import Callable
+from typing import Any, Optional, Union
 
 import numpy as np
 import pandas as pd
-
-from ..exceptions import PipeFrameTypeError
 
 
 class Series:
@@ -35,16 +34,16 @@ class Series:
     Examples
     --------
     >>> s = Series([1, 2, 3, 4])
-    >>> s = Series({'a': 1, 'b': 2, 'c': 3})
-    >>> s = Series(5, index=['a', 'b', 'c'])
+    >>> s = Series({"a": 1, "b": 2, "c": 3})
+    >>> s = Series(5, index=["a", "b", "c"])
     """
 
     def __init__(
         self,
         data: Any = None,
-        index: Optional[Any] = None,
-        dtype: Optional[Any] = None,
-        name: Optional[str] = None,
+        index: Any | None = None,
+        dtype: Any | None = None,
+        name: str | None = None,
         copy: bool = False,
     ):
         """Initialize a PipeFrame Series."""
@@ -163,7 +162,7 @@ class Series:
         return self._data.shape
 
     @property
-    def name(self) -> Optional[str]:
+    def name(self) -> str | None:
         """Return the name of the Series."""
         return self._data.name
 
@@ -194,11 +193,11 @@ class Series:
         """Convert to numpy array."""
         return self._data.to_numpy()
 
-    def to_list(self) -> List[Any]:
+    def to_list(self) -> list[Any]:
         """Convert to Python list."""
         return self._data.tolist()
 
-    def to_frame(self, name: Optional[str] = None) -> "DataFrame":
+    def to_frame(self, name: str | None = None) -> "DataFrame":
         """
         Convert Series to DataFrame.
 
@@ -272,7 +271,7 @@ class Series:
         """Return last n values."""
         return Series(self._data.tail(n))
 
-    def describe(self, percentiles: Optional[List[float]] = None) -> "Series":
+    def describe(self, percentiles: list[float] | None = None) -> "Series":
         """Generate descriptive statistics."""
         return Series(self._data.describe(percentiles=percentiles))
 
@@ -311,7 +310,7 @@ class Series:
         return Series(self._data.notna())
 
     def fillna(
-        self, value: Any = None, method: Optional[str] = None, inplace: bool = False
+        self, value: Any = None, method: str | None = None, inplace: bool = False
     ) -> Optional["Series"]:
         """Fill missing values."""
         if inplace:
@@ -334,7 +333,7 @@ class Series:
         """Apply a function along the Series."""
         return Series(self._data.apply(func, convert_dtype=convert_dtype, args=args))
 
-    def map(self, arg: Union[dict, Callable], na_action: Optional[str] = None) -> "Series":
+    def map(self, arg: dict | Callable, na_action: str | None = None) -> "Series":
         """Map values using a mapping correspondence."""
         return Series(self._data.map(arg, na_action=na_action))
 

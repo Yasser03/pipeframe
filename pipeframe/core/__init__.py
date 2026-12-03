@@ -11,4 +11,4 @@ from .dataframe import DataFrame
 from .index import Index
 from .series import Series
 
-__all__ = ["DataFrame", "Series", "Index"]
+__all__ = ["DataFrame", "Index", "Series"]

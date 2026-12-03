@@ -5,15 +5,15 @@ This module provides helpful utilities that make working with PipeFrame
 even more convenient.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
-from functools import wraps
 import time
 import warnings
+from collections.abc import Callable
+from functools import wraps
+from typing import Any
 
 import pandas as pd
 
 from ..core.dataframe import DataFrame
-
 
 # ============================================================================
 # Decorators
@@ -30,7 +30,7 @@ def timer(func: Callable) -> Callable:
     --------
     >>> @timer
     ... def slow_function(df):
-    ...     return df >> filter('x > 100') >> group_by('category')
+    ...     return df >> filter("x > 100") >> group_by("category")
     """
 
     @wraps(func)
@@ -57,7 +57,7 @@ def catch_empty(default: Any = None) -> Callable:
     --------
     >>> @catch_empty(default=DataFrame())
     ... def process(df):
-    ...     return df >> filter('x > 1000')  # Might return empty
+    ...     return df >> filter("x > 1000")  # Might return empty
     """
 
     def decorator(func: Callable) -> Callable:
@@ -90,19 +90,19 @@ def validate_columns(*required_cols: str) -> Callable:
 
     Examples
     --------
-    >>> @validate_columns('name', 'age', 'salary')
+    >>> @validate_columns("name", "age", "salary")
     ... def process_employees(df):
-    ...     return df >> filter('age > 30')
+    ...     return df >> filter("age > 30")
     """
 
     def decorator(func: Callable) -> Callable:
         @wraps(func)
-        def wrapper(df: Union[DataFrame, pd.DataFrame], *args: Any, **kwargs: Any) -> Any:
+        def wrapper(df: DataFrame | pd.DataFrame, *args: Any, **kwargs: Any) -> Any:
             data = df._data if isinstance(df, DataFrame) else df
             missing = [col for col in required_cols if col not in data.columns]
             if missing:
                 raise ValueError(
-                    f"{func.__name__} requires columns: {required_cols}. " f"Missing: {missing}"
+                    f"{func.__name__} requires columns: {required_cols}. Missing: {missing}"
                 )
             return func(df, *args, **kwargs)
 
@@ -126,19 +126,20 @@ class Snapshot:
     --------
     >>> snap = Snapshot()
     >>>
-    >>> result = (df
-    ...     >> snap.capture('after_filter')
-    ...     >> filter('x > 50')
-    ...     >> snap.capture('after_group')
-    ...     >> group_by('category')
+    >>> result = (
+    ...     df
+    ...     >> snap.capture("after_filter")
+    ...     >> filter("x > 50")
+    ...     >> snap.capture("after_group")
+    ...     >> group_by("category")
     ... )
     >>>
-    >>> snap.compare('after_filter', 'after_group')
+    >>> snap.compare("after_filter", "after_group")
     """
 
     def __init__(self):
         """Initialize snapshot tracker."""
-        self._snapshots: Dict[str, DataFrame] = {}
+        self._snapshots: dict[str, DataFrame] = {}
 
     def capture(self, name: str) -> Callable:
         """
@@ -155,22 +156,22 @@ class Snapshot:
             Function that can be used in pipe
         """
 
-        def _capture(df: Union[DataFrame, pd.DataFrame]) -> DataFrame:
+        def _capture(df: DataFrame | pd.DataFrame) -> DataFrame:
             result = DataFrame(df) if not isinstance(df, DataFrame) else df
             self._snapshots[name] = result.copy()
             return result
 
         return _capture
 
-    def get(self, name: str) -> Optional[DataFrame]:
+    def get(self, name: str) -> DataFrame | None:
         """Get a snapshot by name."""
         return self._snapshots.get(name)
 
-    def list(self) -> List[str]:
+    def list(self) -> list[str]:
         """List all snapshot names."""
         return list(self._snapshots.keys())
 
-    def compare(self, name1: str, name2: str) -> Dict[str, Any]:
+    def compare(self, name1: str, name2: str) -> dict[str, Any]:
         """
         Compare two snapshots.
 
@@ -230,10 +231,7 @@ def profile_pipeline(df: DataFrame, *operations: Callable, verbose: bool = True)
     >>> from pipeframe import filter, group_by, summarize
     >>>
     >>> result = profile_pipeline(
-    ...     df,
-    ...     filter('age > 30'),
-    ...     group_by('dept'),
-    ...     summarize(avg='mean(salary)')
+    ...     df, filter("age > 30"), group_by("dept"), summarize(avg="mean(salary)")
     ... )
     """
     result = df
@@ -260,9 +258,7 @@ def profile_pipeline(df: DataFrame, *operations: Callable, verbose: bool = True)
 # ============================================================================
 
 
-def check_data_quality(
-    df: DataFrame, checks: Optional[Dict[str, Callable]] = None
-) -> Dict[str, bool]:
+def check_data_quality(df: DataFrame, checks: dict[str, Callable] | None = None) -> dict[str, bool]:
     """
     Run data quality checks on DataFrame.
 
@@ -281,9 +277,9 @@ def check_data_quality(
     Examples
     --------
     >>> checks = {
-    ...     'no_nulls': lambda df: df.isnull().sum().sum() == 0,
-    ...     'positive_salary': lambda df: (df['salary'] > 0).all(),
-    ...     'valid_ages': lambda df: df['age'].between(18, 100).all()
+    ...     "no_nulls": lambda df: df.isnull().sum().sum() == 0,
+    ...     "positive_salary": lambda df: (df["salary"] > 0).all(),
+    ...     "valid_ages": lambda df: df["age"].between(18, 100).all(),
     ... }
     >>>
     >>> results = check_data_quality(df, checks)
@@ -313,7 +309,7 @@ def check_data_quality(
 
 
 def _peek_impl(
-    df: DataFrame, n: int = 5, where: str = "head", message: Optional[str] = None
+    df: DataFrame, n: int = 5, where: str = "head", message: str | None = None
 ) -> DataFrame:
     """
     Quick peek at data (useful in pipes for debugging).
@@ -334,19 +330,20 @@ def _peek_impl(
 
     Examples
     --------
-    >>> result = (df
-    ...     >> filter('x > 50')
+    >>> result = (
+    ...     df
+    ...     >> filter("x > 50")
     ...     >> peek(3)  # Quick look at intermediate result
-    ...     >> group_by('category')
+    ...     >> group_by("category")
     ... )
     """
     data = df._data if isinstance(df, DataFrame) else df
 
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     if message:
         print(message)
     print(f"Peek ({where}, n={n}): {len(data)} rows × {len(data.columns)} cols")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     if where == "head":
         print(data.head(n))
@@ -355,7 +352,7 @@ def _peek_impl(
     elif where == "sample":
         print(data.sample(min(n, len(data))))
 
-    print(f"{'='*60}\n")
+    print(f"{'=' * 60}\n")
 
     return df
 
@@ -380,8 +377,8 @@ def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Callable:
 
     Examples
     --------
-    >>> result = df >> peek("Checking progress") >> define(x='y * 2')
-    >>> result = df >> peek(3) >> define(x='y * 2')
+    >>> result = df >> peek("Checking progress") >> define(x="y * 2")
+    >>> result = df >> peek(3) >> define(x="y * 2")
     """
     message = None
     if isinstance(arg, str):
@@ -405,20 +402,15 @@ def describe_pipeline(df: DataFrame, *operations: Callable) -> None:
 
     Examples
     --------
-    >>> describe_pipeline(
-    ...     df,
-    ...     filter('age > 30'),
-    ...     group_by('dept'),
-    ...     summarize(avg='mean(salary)')
-    ... )
+    >>> describe_pipeline(df, filter("age > 30"), group_by("dept"), summarize(avg="mean(salary)"))
     """
-    print(f"\n📊 Pipeline Description")
-    print(f"{'='*60}")
+    print("\n📊 Pipeline Description")
+    print(f"{'=' * 60}")
     print(f"Input: {len(df)} rows × {len(df.columns)} columns")
-    print(f"\nOperations:")
+    print("\nOperations:")
 
     for i, op in enumerate(operations, 1):
         op_name = getattr(op, "__name__", "operation")
         print(f"  {i}. {op_name}")
 
-    print(f"{'='*60}\n")
+    print(f"{'=' * 60}\n")

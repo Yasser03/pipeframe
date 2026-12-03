@@ -14,14 +14,14 @@ This module provides all core verb functions for data manipulation including:
 All functions include comprehensive input validation and security hardening.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
-import pandas as pd
-import numpy as np
 import re
-from functools import partial
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import pandas as pd
 
 from ..core.dataframe import DataFrame
-from ..core.series import Series
 from ..exceptions import (
     PipeFrameColumnError,
     PipeFrameEmptyDataError,
@@ -29,7 +29,6 @@ from ..exceptions import (
     PipeFrameTypeError,
     PipeFrameValueError,
 )
-
 
 # =============================================================================
 # Validation Helpers
@@ -95,12 +94,11 @@ def _safe_eval_expression(df: pd.DataFrame, expr: str, column_name: str) -> pd.S
 
             result = eval(expr, namespace)
             return result
-        else:
-            # Use pandas eval for simple DataFrame expressions (safer and faster)
-            result = df.eval(expr, level=0)
-            return result
+        # Use pandas eval for simple DataFrame expressions (safer and faster)
+        result = df.eval(expr, level=0)
+        return result
     except Exception as e:
-        raise PipeFrameExpressionError(expr, f"Failed to evaluate expression: {str(e)}") from e
+        raise PipeFrameExpressionError(expr, f"Failed to evaluate expression: {e!s}") from e
 
 
 # =============================================================================
@@ -108,7 +106,7 @@ def _safe_eval_expression(df: pd.DataFrame, expr: str, column_name: str) -> pd.S
 # =============================================================================
 
 
-def _define_impl(df: Union[DataFrame, pd.DataFrame], **kwargs: Any) -> DataFrame:
+def _define_impl(df: DataFrame | pd.DataFrame, **kwargs: Any) -> DataFrame:
     """
     Create or modify columns (SECURITY HARDENED).
     Implementation function - use define() for pipe-friendly version.
@@ -137,7 +135,7 @@ def _define_impl(df: Union[DataFrame, pd.DataFrame], **kwargs: Any) -> DataFrame
                 result[col_name] = expr(DataFrame(result))
             except Exception as e:
                 raise PipeFrameExpressionError(
-                    f"callable for '{col_name}'", f"Function failed: {str(e)}"
+                    f"callable for '{col_name}'", f"Function failed: {e!s}"
                 ) from e
         else:
             # Direct assignment (scalar or array-like)
@@ -168,9 +166,9 @@ def define(**kwargs: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> define(z='x + y')
-    >>> df >> define(ratio='x / y', total='x + y')
-    >>> df >> define(category=if_else('value > 0', 'positive', 'negative'))
+    >>> df >> define(z="x + y")
+    >>> df >> define(ratio="x / y", total="x + y")
+    >>> df >> define(category=if_else("value > 0", "positive", "negative"))
     """
     return lambda df: _define_impl(df, **kwargs)
 
@@ -179,7 +177,7 @@ def define(**kwargs: Any) -> Callable:
 mutate = define
 
 
-def _select_impl(df: Union[DataFrame, pd.DataFrame], *args: Any) -> DataFrame:
+def _select_impl(df: DataFrame | pd.DataFrame, *args: Any) -> DataFrame:
     """
     Select columns by name or pattern.
     Implementation function - use select() for pipe-friendly version.
@@ -223,7 +221,7 @@ def _select_impl(df: Union[DataFrame, pd.DataFrame], *args: Any) -> DataFrame:
             cols.extend(selected)
         else:
             raise PipeFrameTypeError(
-                f"Invalid selector type: {type(arg).__name__}. " "Use str, list, or callable"
+                f"Invalid selector type: {type(arg).__name__}. Use str, list, or callable"
             )
 
     # Remove duplicates while preserving order
@@ -256,9 +254,9 @@ def select(*args: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> select('name', 'age')
-    >>> df >> select('col1:col5')  # Range
-    >>> df >> select(starts_with('date'))
+    >>> df >> select("name", "age")
+    >>> df >> select("col1:col5")  # Range
+    >>> df >> select(starts_with("date"))
     """
     return lambda df: _select_impl(df, *args)
 
@@ -268,7 +266,7 @@ def select(*args: Any) -> Callable:
 # =============================================================================
 
 
-def filter_rows(df: Union[DataFrame, pd.DataFrame], condition: str) -> DataFrame:
+def filter_rows(df: DataFrame | pd.DataFrame, condition: str) -> DataFrame:
     """
     Filter rows based on condition (SECURITY HARDENED).
 
@@ -286,8 +284,8 @@ def filter_rows(df: Union[DataFrame, pd.DataFrame], condition: str) -> DataFrame
 
     Examples
     --------
-    >>> df >> filter_rows('age > 30')
-    >>> df >> filter_rows('(age > 30) & (salary > 50000)')
+    >>> df >> filter_rows("age > 30")
+    >>> df >> filter_rows("(age > 30) & (salary > 50000)")
     """
     _validate_dataframe(df, "filter_rows")
 
@@ -307,7 +305,7 @@ def filter_rows(df: Union[DataFrame, pd.DataFrame], condition: str) -> DataFrame
     try:
         result = data.query(condition)
     except Exception as e:
-        raise PipeFrameExpressionError(condition, f"Query failed: {str(e)}") from e
+        raise PipeFrameExpressionError(condition, f"Query failed: {e!s}") from e
 
     return DataFrame(result)
 
@@ -328,13 +326,13 @@ def filter(condition: str) -> Callable:
 
     Examples
     --------
-    >>> df >> filter('age > 30')
-    >>> df >> filter('(age > 30) & (salary > 50000)')
+    >>> df >> filter("age > 30")
+    >>> df >> filter("(age > 30) & (salary > 50000)")
     """
     return lambda df: filter_rows(df, condition)
 
 
-def _arrange_impl(df: Union[DataFrame, pd.DataFrame], *columns: Any, **kwargs: Any) -> DataFrame:
+def _arrange_impl(df: DataFrame | pd.DataFrame, *columns: Any, **kwargs: Any) -> DataFrame:
     """
     Sort rows by columns.
     Implementation function - use arrange() for pipe-friendly version.
@@ -378,7 +376,7 @@ def _arrange_impl(df: Union[DataFrame, pd.DataFrame], *columns: Any, **kwargs: A
                 sort_ascending.append(True)
         else:
             raise PipeFrameTypeError(
-                f"Invalid sort column type: {type(col).__name__}. " "Use str or desc(str)"
+                f"Invalid sort column type: {type(col).__name__}. Use str or desc(str)"
             )
 
     result = data.sort_values(by=sort_cols, ascending=sort_ascending, na_position=na_position)
@@ -404,15 +402,15 @@ def arrange(*columns: Any, **kwargs: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> arrange('age')
-    >>> df >> arrange('-salary', 'name')
-    >>> df >> arrange(desc('score'), 'id')
+    >>> df >> arrange("age")
+    >>> df >> arrange("-salary", "name")
+    >>> df >> arrange(desc("score"), "id")
     """
     return lambda df: _arrange_impl(df, *columns, **kwargs)
 
 
 def slice_rows(
-    df: Union[DataFrame, pd.DataFrame], start: int = 0, stop: Optional[int] = None, step: int = 1
+    df: DataFrame | pd.DataFrame, start: int = 0, stop: int | None = None, step: int = 1
 ) -> DataFrame:
     """
     Select rows by position.
@@ -522,7 +520,7 @@ def describe(**kwargs: Any) -> Callable:
     return lambda df: df.describe(**kwargs)
 
 
-def _distinct_impl(df: Union[DataFrame, pd.DataFrame], *columns: str, **kwargs: Any) -> DataFrame:
+def _distinct_impl(df: DataFrame | pd.DataFrame, *columns: str, **kwargs: Any) -> DataFrame:
     """
     Select distinct/unique rows.
     Implementation function - use distinct() for pipe-friendly version.
@@ -565,7 +563,7 @@ def distinct(*columns: str, **kwargs: Any) -> Callable:
     Examples
     --------
     >>> df >> distinct()
-    >>> df >> distinct('name', 'city')
+    >>> df >> distinct("name", "city")
     """
     return lambda df: _distinct_impl(df, *columns, **kwargs)
 
@@ -575,7 +573,7 @@ def distinct(*columns: str, **kwargs: Any) -> Callable:
 # =============================================================================
 
 
-def _rename_impl(df: Union[DataFrame, pd.DataFrame], **kwargs: Any) -> DataFrame:
+def _rename_impl(df: DataFrame | pd.DataFrame, **kwargs: Any) -> DataFrame:
     """
     Rename columns.
     Implementation function - use rename() for pipe-friendly version.
@@ -615,7 +613,7 @@ def rename(**kwargs: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> rename(customer_id='cid', customer_name='name')
+    >>> df >> rename(customer_id="cid", customer_name="name")
     """
     return lambda df: _rename_impl(df, **kwargs)
 
@@ -625,7 +623,7 @@ def rename(**kwargs: Any) -> Callable:
 # =============================================================================
 
 
-def _group_by_impl(df: Union[DataFrame, pd.DataFrame], *columns: str) -> Any:
+def _group_by_impl(df: DataFrame | pd.DataFrame, *columns: str) -> Any:
     """
     Group data frame by columns.
     Implementation function - use group_by() for pipe-friendly version.
@@ -637,10 +635,9 @@ def _group_by_impl(df: Union[DataFrame, pd.DataFrame], *columns: str) -> Any:
 
     if isinstance(df, DataFrame):
         return df.groupby(list(columns))
-    else:
-        from ..core.dataframe import DataFrame as DF
+    from ..core.dataframe import DataFrame as DF
 
-        return DF(df).groupby(list(columns))
+    return DF(df).groupby(list(columns))
 
 
 def group_by(*columns: str) -> Callable:
@@ -659,7 +656,7 @@ def group_by(*columns: str) -> Callable:
 
     Examples
     --------
-    >>> df >> group_by('dept') >> summarize(avg='mean(salary)')
+    >>> df >> group_by("dept") >> summarize(avg="mean(salary)")
     """
     return lambda df: _group_by_impl(df, *columns)
 
@@ -682,7 +679,7 @@ def _summarize_impl(grouped_df: Any, **kwargs: Any) -> DataFrame:
 
     Examples
     --------
-    >>> df >> group_by('dept') >> summarize(avg='mean(salary)', count='count()')
+    >>> df >> group_by("dept") >> summarize(avg="mean(salary)", count="count()")
     """
     from .groupby import GroupBy
 
@@ -738,32 +735,31 @@ def _summarize_impl(grouped_df: Any, **kwargs: Any) -> DataFrame:
 
         return DataFrame(pd.DataFrame())
 
+    # Ungrouped DataFrame - summarize entire frame
+    if isinstance(grouped_df, DataFrame):
+        data = grouped_df._data
     else:
-        # Ungrouped DataFrame - summarize entire frame
-        if isinstance(grouped_df, DataFrame):
-            data = grouped_df._data
-        else:
-            data = grouped_df
+        data = grouped_df
 
-        result_dict = {}
-        for col_name, expr in kwargs.items():
-            if isinstance(expr, str):
-                match = re.match(r"(\w+)\((.*?)\)", expr)
-                if match:
-                    func_name = match.group(1)
-                    col = match.group(2).strip()
+    result_dict = {}
+    for col_name, expr in kwargs.items():
+        if isinstance(expr, str):
+            match = re.match(r"(\w+)\((.*?)\)", expr)
+            if match:
+                func_name = match.group(1)
+                col = match.group(2).strip()
 
-                    if func_name in ["count", "n"]:
-                        result_dict[col_name] = len(data)
-                    elif hasattr(data, func_name):
-                        func = getattr(data, func_name)
-                        val = func(numeric_only=True)
-                        if col and col in val.index:
-                            result_dict[col_name] = val[col]
-                        else:
-                            result_dict[col_name] = val.iloc[0] if len(val) > 0 else None
+                if func_name in ["count", "n"]:
+                    result_dict[col_name] = len(data)
+                elif hasattr(data, func_name):
+                    func = getattr(data, func_name)
+                    val = func(numeric_only=True)
+                    if col and col in val.index:
+                        result_dict[col_name] = val[col]
+                    else:
+                        result_dict[col_name] = val.iloc[0] if len(val) > 0 else None
 
-        return DataFrame([result_dict])
+    return DataFrame([result_dict])
 
 
 def summarize(**kwargs: Any) -> Callable:
@@ -782,7 +778,7 @@ def summarize(**kwargs: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> group_by('dept') >> summarize(avg='mean(salary)', count='count()')
+    >>> df >> group_by("dept") >> summarize(avg="mean(salary)", count="count()")
     """
     return lambda grouped_df: _summarize_impl(grouped_df, **kwargs)
 
@@ -805,10 +801,9 @@ def ungroup(df: Any) -> DataFrame:
 
     if isinstance(df, GroupBy):
         return df.ungroup()
-    elif isinstance(df, DataFrame):
+    if isinstance(df, DataFrame):
         return df
-    else:
-        return DataFrame(df)
+    return DataFrame(df)
 
 
 # =============================================================================
@@ -836,7 +831,7 @@ def if_else(condition: str, true_value: Any, false_value: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> define(status=if_else('value > 0', 'positive', 'negative'))
+    >>> df >> define(status=if_else("value > 0", "positive", "negative"))
     """
 
     def apply_if_else(df: DataFrame) -> pd.Series:
@@ -845,7 +840,7 @@ def if_else(condition: str, true_value: Any, false_value: Any) -> Callable:
         try:
             mask = data.eval(condition)
         except Exception as e:
-            raise PipeFrameExpressionError(condition, f"if_else condition failed: {str(e)}") from e
+            raise PipeFrameExpressionError(condition, f"if_else condition failed: {e!s}") from e
 
         result = pd.Series(np.where(mask, true_value, false_value), index=data.index)
         return result
@@ -871,14 +866,13 @@ def case_when(*conditions: tuple, **kwargs: Any) -> Callable:
 
     Examples
     --------
-    >>> df >> define(grade=case_when(
-    ...     ('score >= 90', 'A'),
-    ...     ('score >= 80', 'B'),
-    ...     ('score >= 70', 'C'),
-    ...     default='F'
-    ... ))
+    >>> df >> define(
+    ...     grade=case_when(
+    ...         ("score >= 90", "A"), ("score >= 80", "B"), ("score >= 70", "C"), default="F"
+    ...     )
+    ... )
     """
-    default_value = kwargs.get("default", None)
+    default_value = kwargs.get("default")
 
     def apply_case_when(df: DataFrame) -> pd.Series:
         data = df._data if isinstance(df, DataFrame) else df
@@ -894,7 +888,7 @@ def case_when(*conditions: tuple, **kwargs: Any) -> Callable:
                 choices_list.append(value)
             except Exception as e:
                 raise PipeFrameExpressionError(
-                    condition, f"case_when condition failed: {str(e)}"
+                    condition, f"case_when condition failed: {e!s}"
                 ) from e
 
         result = pd.Series(

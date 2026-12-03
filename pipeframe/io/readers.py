@@ -15,14 +15,13 @@ Supported formats:
 - HTML tables
 """
 
-from typing import Any, Dict, List, Optional, Union
-import warnings
+from collections.abc import Callable
+from typing import Any
 
 import pandas as pd
 
 from ..core.dataframe import DataFrame
-from ..exceptions import PipeFrameIOError, PipeFrameValueError
-
+from ..exceptions import PipeFrameIOError
 
 # ============================================================================
 # CSV/TSV Reading
@@ -32,18 +31,18 @@ from ..exceptions import PipeFrameIOError, PipeFrameValueError
 def read_csv(
     filepath_or_buffer: Any,
     sep: str = ",",
-    delimiter: Optional[str] = None,
-    header: Union[int, List[int], str] = "infer",
-    names: Optional[List[str]] = None,
-    index_col: Optional[Union[int, str, List]] = None,
-    usecols: Optional[Union[List, callable]] = None,
-    dtype: Optional[Union[type, Dict]] = None,
-    skiprows: Optional[Union[int, List[int], callable]] = None,
-    nrows: Optional[int] = None,
-    na_values: Optional[Union[str, List, Dict]] = None,
-    encoding: Optional[str] = None,
-    parse_dates: Union[bool, List, Dict] = False,
-    date_parser: Optional[callable] = None,
+    delimiter: str | None = None,
+    header: int | list[int] | str = "infer",
+    names: list[str] | None = None,
+    index_col: int | str | list | None = None,
+    usecols: list | Callable | None = None,
+    dtype: type | dict | None = None,
+    skiprows: int | list[int] | Callable | None = None,
+    nrows: int | None = None,
+    na_values: str | list | dict | None = None,
+    encoding: str | None = None,
+    parse_dates: bool | list | dict = False,
+    date_parser: Callable | None = None,
     **kwargs: Any,
 ) -> DataFrame:
     """
@@ -94,9 +93,9 @@ def read_csv(
 
     Examples
     --------
-    >>> df = read_csv('data.csv')
-    >>> df = read_csv('data.csv', sep=';', encoding='utf-8')
-    >>> df = read_csv('data.csv', usecols=['name', 'age'], nrows=1000)
+    >>> df = read_csv("data.csv")
+    >>> df = read_csv("data.csv", sep=";", encoding="utf-8")
+    >>> df = read_csv("data.csv", usecols=["name", "age"], nrows=1000)
     """
     try:
         result = pd.read_csv(
@@ -118,7 +117,7 @@ def read_csv(
         )
         return DataFrame(result)
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read CSV file: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read CSV file: {e!s}") from e
 
 
 def read_tsv(filepath_or_buffer: Any, **kwargs: Any) -> DataFrame:
@@ -141,7 +140,7 @@ def read_tsv(filepath_or_buffer: Any, **kwargs: Any) -> DataFrame:
 
     Examples
     --------
-    >>> df = read_tsv('data.tsv')
+    >>> df = read_tsv("data.tsv")
     """
     return read_csv(filepath_or_buffer, sep="\t", **kwargs)
 
@@ -153,18 +152,18 @@ def read_tsv(filepath_or_buffer: Any, **kwargs: Any) -> DataFrame:
 
 def read_excel(
     io: Any,
-    sheet_name: Union[str, int, List] = 0,
-    header: Union[int, List[int]] = 0,
-    names: Optional[List[str]] = None,
-    index_col: Optional[Union[int, str, List]] = None,
-    usecols: Optional[Union[str, List, callable]] = None,
-    dtype: Optional[Union[type, Dict]] = None,
-    skiprows: Optional[Union[int, List[int], callable]] = None,
-    nrows: Optional[int] = None,
-    na_values: Optional[Union[str, List, Dict]] = None,
-    parse_dates: Union[bool, List, Dict] = False,
+    sheet_name: str | int | list = 0,
+    header: int | list[int] = 0,
+    names: list[str] | None = None,
+    index_col: int | str | list | None = None,
+    usecols: str | list | Callable | None = None,
+    dtype: type | dict | None = None,
+    skiprows: int | list[int] | Callable | None = None,
+    nrows: int | None = None,
+    na_values: str | list | dict | None = None,
+    parse_dates: bool | list | dict = False,
     **kwargs: Any,
-) -> Union[DataFrame, Dict[str, DataFrame]]:
+) -> DataFrame | dict[str, DataFrame]:
     """
     Read Excel file into DataFrame.
 
@@ -210,10 +209,10 @@ def read_excel(
 
     Examples
     --------
-    >>> df = read_excel('data.xlsx')
-    >>> df = read_excel('data.xlsx', sheet_name='Sheet2')
-    >>> dfs = read_excel('data.xlsx', sheet_name=None)  # All sheets
-    >>> df = read_excel('data.xlsx', usecols='A:E', nrows=100)
+    >>> df = read_excel("data.xlsx")
+    >>> df = read_excel("data.xlsx", sheet_name="Sheet2")
+    >>> dfs = read_excel("data.xlsx", sheet_name=None)  # All sheets
+    >>> df = read_excel("data.xlsx", usecols="A:E", nrows=100)
     """
     try:
         result = pd.read_excel(
@@ -238,10 +237,10 @@ def read_excel(
 
     except ImportError as e:
         raise PipeFrameIOError(
-            "Excel support requires openpyxl or xlrd. " "Install with: pip install pipeframe[excel]"
+            "Excel support requires openpyxl or xlrd. Install with: pip install pipeframe[excel]"
         ) from e
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read Excel file: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read Excel file: {e!s}") from e
 
 
 # ============================================================================
@@ -251,15 +250,15 @@ def read_excel(
 
 def read_json(
     path_or_buf: Any,
-    orient: Optional[str] = None,
+    orient: str | None = None,
     typ: str = "frame",
-    dtype: Optional[Union[bool, Dict]] = None,
-    convert_axes: Optional[bool] = None,
-    convert_dates: Union[bool, List[str]] = True,
+    dtype: bool | dict | None = None,
+    convert_axes: bool | None = None,
+    convert_dates: bool | list[str] = True,
     keep_default_dates: bool = True,
     precise_float: bool = False,
-    date_unit: Optional[str] = None,
-    encoding: Optional[str] = None,
+    date_unit: str | None = None,
+    encoding: str | None = None,
     lines: bool = False,
     **kwargs: Any,
 ) -> DataFrame:
@@ -310,9 +309,9 @@ def read_json(
 
     Examples
     --------
-    >>> df = read_json('data.json')
-    >>> df = read_json('data.json', orient='records')
-    >>> df = read_json('data.jsonl', lines=True)  # JSON Lines format
+    >>> df = read_json("data.json")
+    >>> df = read_json("data.json", orient="records")
+    >>> df = read_json("data.jsonl", lines=True)  # JSON Lines format
     """
     try:
         result = pd.read_json(
@@ -331,7 +330,7 @@ def read_json(
         )
         return DataFrame(result)
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read JSON file: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read JSON file: {e!s}") from e
 
 
 # ============================================================================
@@ -342,7 +341,7 @@ def read_json(
 def read_parquet(
     path: Any,
     engine: str = "auto",
-    columns: Optional[List[str]] = None,
+    columns: list[str] | None = None,
     use_nullable_dtypes: bool = False,
     **kwargs: Any,
 ) -> DataFrame:
@@ -376,9 +375,9 @@ def read_parquet(
 
     Examples
     --------
-    >>> df = read_parquet('data.parquet')
-    >>> df = read_parquet('data.parquet', columns=['col1', 'col2'])
-    >>> df = read_parquet('data.parquet', engine='pyarrow')
+    >>> df = read_parquet("data.parquet")
+    >>> df = read_parquet("data.parquet", columns=["col1", "col2"])
+    >>> df = read_parquet("data.parquet", engine="pyarrow")
     """
     try:
         result = pd.read_parquet(
@@ -391,7 +390,7 @@ def read_parquet(
             "Install with: pip install pipeframe[parquet]"
         ) from e
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read Parquet file: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read Parquet file: {e!s}") from e
 
 
 # ============================================================================
@@ -401,7 +400,7 @@ def read_parquet(
 
 def read_feather(
     path: Any,
-    columns: Optional[List[str]] = None,
+    columns: list[str] | None = None,
     use_threads: bool = True,
     **kwargs: Any,
 ) -> DataFrame:
@@ -433,18 +432,18 @@ def read_feather(
 
     Examples
     --------
-    >>> df = read_feather('data.feather')
-    >>> df = read_feather('data.feather', columns=['col1', 'col2'])
+    >>> df = read_feather("data.feather")
+    >>> df = read_feather("data.feather", columns=["col1", "col2"])
     """
     try:
         result = pd.read_feather(path, columns=columns, use_threads=use_threads, **kwargs)
         return DataFrame(result)
     except ImportError as e:
         raise PipeFrameIOError(
-            "Feather support requires pyarrow. " "Install with: pip install pyarrow"
+            "Feather support requires pyarrow. Install with: pip install pyarrow"
         ) from e
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read Feather file: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read Feather file: {e!s}") from e
 
 
 # ============================================================================
@@ -455,12 +454,12 @@ def read_feather(
 def read_sql(
     sql: str,
     con: Any,
-    index_col: Optional[Union[str, List[str]]] = None,
+    index_col: str | list[str] | None = None,
     coerce_float: bool = True,
-    params: Optional[Union[List, Dict]] = None,
-    parse_dates: Optional[Union[List, Dict]] = None,
-    columns: Optional[List[str]] = None,
-    chunksize: Optional[int] = None,
+    params: list | dict | None = None,
+    parse_dates: list | dict | None = None,
+    columns: list[str] | None = None,
+    chunksize: int | None = None,
     **kwargs: Any,
 ) -> DataFrame:
     """
@@ -501,9 +500,9 @@ def read_sql(
 
     Examples
     --------
-    >>> df = read_sql('SELECT * FROM users', engine)
-    >>> df = read_sql('users', engine)  # Read entire table
-    >>> df = read_sql('SELECT * FROM users WHERE age > ?', engine, params=[30])
+    >>> df = read_sql("SELECT * FROM users", engine)
+    >>> df = read_sql("users", engine)  # Read entire table
+    >>> df = read_sql("SELECT * FROM users WHERE age > ?", engine, params=[30])
     """
     try:
         result = pd.read_sql(
@@ -525,21 +524,21 @@ def read_sql(
 
     except ImportError as e:
         raise PipeFrameIOError(
-            "SQL support requires sqlalchemy. " "Install with: pip install pipeframe[sql]"
+            "SQL support requires sqlalchemy. Install with: pip install pipeframe[sql]"
         ) from e
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read from SQL: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read from SQL: {e!s}") from e
 
 
 def read_sql_table(
     table_name: str,
     con: Any,
-    schema: Optional[str] = None,
-    index_col: Optional[Union[str, List[str]]] = None,
+    schema: str | None = None,
+    index_col: str | list[str] | None = None,
     coerce_float: bool = True,
-    parse_dates: Optional[Union[List, Dict]] = None,
-    columns: Optional[List[str]] = None,
-    chunksize: Optional[int] = None,
+    parse_dates: list | dict | None = None,
+    columns: list[str] | None = None,
+    chunksize: int | None = None,
     **kwargs: Any,
 ) -> DataFrame:
     """
@@ -573,8 +572,8 @@ def read_sql_table(
 
     Examples
     --------
-    >>> df = read_sql_table('users', engine)
-    >>> df = read_sql_table('users', engine, schema='public')
+    >>> df = read_sql_table("users", engine)
+    >>> df = read_sql_table("users", engine, schema="public")
     """
     try:
         result = pd.read_sql_table(
@@ -594,17 +593,17 @@ def read_sql_table(
         return DataFrame(result)
 
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read SQL table: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read SQL table: {e!s}") from e
 
 
 def read_sql_query(
     sql: str,
     con: Any,
-    index_col: Optional[Union[str, List[str]]] = None,
+    index_col: str | list[str] | None = None,
     coerce_float: bool = True,
-    params: Optional[Union[List, Dict]] = None,
-    parse_dates: Optional[Union[List, Dict]] = None,
-    chunksize: Optional[int] = None,
+    params: list | dict | None = None,
+    parse_dates: list | dict | None = None,
+    chunksize: int | None = None,
     **kwargs: Any,
 ) -> DataFrame:
     """
@@ -636,8 +635,8 @@ def read_sql_query(
 
     Examples
     --------
-    >>> df = read_sql_query('SELECT * FROM users WHERE age > 30', engine)
-    >>> df = read_sql_query('SELECT * FROM users WHERE city = ?', engine, params=['NYC'])
+    >>> df = read_sql_query("SELECT * FROM users WHERE age > 30", engine)
+    >>> df = read_sql_query("SELECT * FROM users WHERE city = ?", engine, params=["NYC"])
     """
     try:
         result = pd.read_sql_query(
@@ -656,7 +655,7 @@ def read_sql_query(
         return DataFrame(result)
 
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to execute SQL query: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to execute SQL query: {e!s}") from e
 
 
 # ============================================================================
@@ -696,7 +695,7 @@ def read_clipboard(sep: str = r"\s+", **kwargs: Any) -> DataFrame:
         result = pd.read_clipboard(sep=sep, **kwargs)
         return DataFrame(result)
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read clipboard: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read clipboard: {e!s}") from e
 
 
 # ============================================================================
@@ -707,20 +706,20 @@ def read_clipboard(sep: str = r"\s+", **kwargs: Any) -> DataFrame:
 def read_html(
     io: Any,
     match: str = ".+",
-    flavor: Optional[str] = None,
-    header: Optional[Union[int, List[int]]] = None,
-    index_col: Optional[Union[int, List[int]]] = None,
-    skiprows: Optional[Union[int, List[int]]] = None,
-    attrs: Optional[Dict[str, str]] = None,
+    flavor: str | None = None,
+    header: int | list[int] | None = None,
+    index_col: int | list[int] | None = None,
+    skiprows: int | list[int] | None = None,
+    attrs: dict[str, str] | None = None,
     parse_dates: bool = False,
     thousands: str = ",",
-    encoding: Optional[str] = None,
+    encoding: str | None = None,
     decimal: str = ".",
-    converters: Optional[Dict] = None,
-    na_values: Optional[Union[str, List]] = None,
+    converters: dict | None = None,
+    na_values: str | list | None = None,
     keep_default_na: bool = True,
     **kwargs: Any,
-) -> List[DataFrame]:
+) -> list[DataFrame]:
     """
     Read HTML tables into list of DataFrames.
 
@@ -771,9 +770,9 @@ def read_html(
 
     Examples
     --------
-    >>> dfs = read_html('https://example.com/table.html')
-    >>> df = read_html('data.html')[0]  # First table
-    >>> dfs = read_html('page.html', match='Salary', attrs={'id': 'data-table'})
+    >>> dfs = read_html("https://example.com/table.html")
+    >>> df = read_html("data.html")[0]  # First table
+    >>> dfs = read_html("page.html", match="Salary", attrs={"id": "data-table"})
     """
     try:
         result = pd.read_html(
@@ -796,10 +795,10 @@ def read_html(
         return [DataFrame(df) for df in result]
     except ImportError as e:
         raise PipeFrameIOError(
-            "HTML support requires lxml or html5lib. " "Install with: pip install lxml html5lib"
+            "HTML support requires lxml or html5lib. Install with: pip install lxml html5lib"
         ) from e
     except Exception as e:
-        raise PipeFrameIOError(f"Failed to read HTML: {str(e)}") from e
+        raise PipeFrameIOError(f"Failed to read HTML: {e!s}") from e
 
 
 # ============================================================================
@@ -808,8 +807,8 @@ def read_html(
 
 
 def to_csv(
-    df: DataFrame, path_or_buf: Optional[Any] = None, sep: str = ",", **kwargs: Any
-) -> Optional[str]:
+    df: DataFrame, path_or_buf: Any | None = None, sep: str = ",", **kwargs: Any
+) -> str | None:
     """
     Write DataFrame to CSV file.
 
@@ -831,8 +830,8 @@ def to_csv(
 
     Examples
     --------
-    >>> to_csv(df, 'output.csv')
-    >>> to_csv(df, 'output.csv', index=False)
+    >>> to_csv(df, "output.csv")
+    >>> to_csv(df, "output.csv", index=False)
     >>> csv_string = to_csv(df)
     """
     return df.to_csv(path_or_buf, sep=sep, **kwargs)
@@ -855,8 +854,8 @@ def to_excel(df: DataFrame, excel_writer: Any, sheet_name: str = "Sheet1", **kwa
 
     Examples
     --------
-    >>> to_excel(df, 'output.xlsx')
-    >>> to_excel(df, 'output.xlsx', sheet_name='Data', index=False)
+    >>> to_excel(df, "output.xlsx")
+    >>> to_excel(df, "output.xlsx", sheet_name="Data", index=False)
     """
     df.to_excel(excel_writer, sheet_name=sheet_name, **kwargs)
 
@@ -876,13 +875,13 @@ def to_parquet(df: DataFrame, path: str, **kwargs: Any) -> None:
 
     Examples
     --------
-    >>> to_parquet(df, 'output.parquet')
-    >>> to_parquet(df, 'output.parquet', compression='gzip')
+    >>> to_parquet(df, "output.parquet")
+    >>> to_parquet(df, "output.parquet", compression="gzip")
     """
     df.to_parquet(path, **kwargs)
 
 
-def to_json(df: DataFrame, path_or_buf: Optional[Any] = None, **kwargs: Any) -> Optional[str]:
+def to_json(df: DataFrame, path_or_buf: Any | None = None, **kwargs: Any) -> str | None:
     """
     Write DataFrame to JSON file.
 
@@ -902,8 +901,8 @@ def to_json(df: DataFrame, path_or_buf: Optional[Any] = None, **kwargs: Any) -> 
 
     Examples
     --------
-    >>> to_json(df, 'output.json')
-    >>> to_json(df, 'output.json', orient='records', lines=True)
-    >>> json_string = to_json(df, orient='records')
+    >>> to_json(df, "output.json")
+    >>> to_json(df, "output.json", orient="records", lines=True)
+    >>> json_string = to_json(df, orient="records")
     """
     return df.to_json(path_or_buf, **kwargs)

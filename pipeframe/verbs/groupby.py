@@ -4,13 +4,14 @@ GroupBy implementation for PipeFrame.
 Provides group-by-apply-combine functionality with verb interface.
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
+from collections.abc import Callable
+from typing import Any
 
 import pandas as pd
 
 from ..core.dataframe import DataFrame
 from ..core.series import Series
-from ..exceptions import PipeFrameGroupByError, PipeFrameValueError
+from ..exceptions import PipeFrameGroupByError
 
 
 class GroupBy:
@@ -21,14 +22,14 @@ class GroupBy:
 
     Examples
     --------
-    >>> df >> group_by('category') >> summarize(avg='mean(value)')
+    >>> df >> group_by("category") >> summarize(avg="mean(value)")
     """
 
     def __init__(
         self,
         df: DataFrame,
-        by: Union[str, List[str]],
-        level: Optional[Union[int, str, List]] = None,
+        by: str | list[str],
+        level: int | str | list | None = None,
         as_index: bool = True,
         sort: bool = True,
         group_keys: bool = True,
@@ -62,7 +63,7 @@ class GroupBy:
         return other(self)
 
     @property
-    def groups(self) -> Dict:
+    def groups(self) -> dict:
         """Return groups dictionary."""
         return self._grouped.groups
 
@@ -128,20 +129,20 @@ class GroupBy:
         result = self._grouped.apply(func, *args, **kwargs)
         if isinstance(result, pd.DataFrame):
             return DataFrame(result)
-        elif isinstance(result, pd.Series):
+        if isinstance(result, pd.Series):
             return DataFrame(result.to_frame())
         return result
 
-    def agg(self, func: Union[str, List, Dict], **kwargs: Any) -> DataFrame:
+    def agg(self, func: str | list | dict, **kwargs: Any) -> DataFrame:
         """Aggregate using one or more operations."""
         result = self._grouped.agg(func, **kwargs)
         return DataFrame(result.reset_index())
 
-    def aggregate(self, func: Union[str, List, Dict], **kwargs: Any) -> DataFrame:
+    def aggregate(self, func: str | list | dict, **kwargs: Any) -> DataFrame:
         """Alias for agg."""
         return self.agg(func, **kwargs)
 
-    def transform(self, func: Union[str, Callable], *args: Any, **kwargs: Any) -> DataFrame:
+    def transform(self, func: str | Callable, *args: Any, **kwargs: Any) -> DataFrame:
         """Transform values in each group."""
         result = self._grouped.transform(func, *args, **kwargs)
         return DataFrame(result)

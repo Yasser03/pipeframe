@@ -9,20 +9,18 @@ This module provides a production-ready DataFrame class with:
 - Performance optimizations
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
+from collections.abc import Callable
+from typing import Any, Optional, Union
 
 import numpy as np
 import pandas as pd
 
-from .index import Index
-from .series import Series
 from ..exceptions import (
     PipeFrameColumnError,
-    PipeFrameEmptyDataError,
-    PipeFrameExpressionError,
     PipeFrameTypeError,
-    PipeFrameValueError,
 )
+from .index import Index
+from .series import Series
 
 
 class DataFrame:
@@ -47,8 +45,8 @@ class DataFrame:
 
     Examples
     --------
-    >>> df = DataFrame({'x': [1, 2, 3], 'y': [4, 5, 6]})
-    >>> result = df >> filter('x > 1') >> define(z='x + y')
+    >>> df = DataFrame({"x": [1, 2, 3], "y": [4, 5, 6]})
+    >>> result = df >> filter("x > 1") >> define(z="x + y")
 
     Security Notes
     --------------
@@ -59,10 +57,10 @@ class DataFrame:
 
     def __init__(
         self,
-        data: Optional[Any] = None,
-        index: Optional[Any] = None,
-        columns: Optional[Any] = None,
-        dtype: Optional[Any] = None,
+        data: Any | None = None,
+        index: Any | None = None,
+        columns: Any | None = None,
+        dtype: Any | None = None,
         copy: bool = False,
     ):
         """Initialize a PipeFrame DataFrame."""
@@ -100,7 +98,7 @@ class DataFrame:
 
         Examples
         --------
-        >>> df >> filter('x > 1') >> define(z='x + y')
+        >>> df >> filter("x > 1") >> define(z="x + y")
         """
         if not callable(other):
             raise PipeFrameTypeError(
@@ -113,15 +111,15 @@ class DataFrame:
         # types for terminal verbs (like shape, count, etc.)
         if isinstance(result, DataFrame):
             return result
-        elif isinstance(result, pd.DataFrame):
+        if isinstance(result, pd.DataFrame):
             return DataFrame(result)
-        elif type(result).__name__ == "GroupBy":
+        if type(result).__name__ == "GroupBy":
             return result
 
         # Fallback for terminal verbs or other types
         return result
 
-    def __getitem__(self, key: Union[str, List[str], slice]) -> Union["DataFrame", Series]:
+    def __getitem__(self, key: str | list[str] | slice) -> Union["DataFrame", Series]:
         """
         Get item with enhanced error handling.
 
@@ -144,13 +142,12 @@ class DataFrame:
             if key not in self._data.columns:
                 raise PipeFrameColumnError(key, list(self._data.columns))
             return Series(self._data[key])
-        elif isinstance(key, list):
+        if isinstance(key, list):
             invalid = [col for col in key if col not in self._data.columns]
             if invalid:
                 raise PipeFrameColumnError(f"Columns {invalid}", list(self._data.columns))
             return DataFrame(self._data[key])
-        else:
-            return DataFrame(self._data[key])
+        return DataFrame(self._data[key])
 
     def __setitem__(self, key: str, value: Any) -> None:
         """Column assignment with validation."""
@@ -271,7 +268,7 @@ class DataFrame:
         """Convert to numpy array."""
         return self._data.to_numpy()
 
-    def to_dict(self, orient: str = "dict", into: type = dict) -> Union[Dict, List]:
+    def to_dict(self, orient: str = "dict", into: type = dict) -> dict | list:
         """
         Convert to dictionary.
 
@@ -312,11 +309,11 @@ class DataFrame:
 
     def info(
         self,
-        verbose: Optional[bool] = None,
-        buf: Optional[Any] = None,
-        max_cols: Optional[int] = None,
-        memory_usage: Optional[Union[bool, str]] = None,
-        show_counts: Optional[bool] = None,
+        verbose: bool | None = None,
+        buf: Any | None = None,
+        max_cols: int | None = None,
+        memory_usage: bool | str | None = None,
+        show_counts: bool | None = None,
     ) -> None:
         """
         Print DataFrame information.
@@ -344,9 +341,9 @@ class DataFrame:
 
     def describe(
         self,
-        percentiles: Optional[List[float]] = None,
-        include: Optional[Union[str, List[type]]] = None,
-        exclude: Optional[Union[str, List[type]]] = None,
+        percentiles: list[float] | None = None,
+        include: str | list[type] | None = None,
+        exclude: str | list[type] | None = None,
     ) -> "DataFrame":
         """
         Generate descriptive statistics.
@@ -403,12 +400,12 @@ class DataFrame:
 
     def sample(
         self,
-        n: Optional[int] = None,
-        frac: Optional[float] = None,
+        n: int | None = None,
+        frac: float | None = None,
         replace: bool = False,
-        weights: Optional[Union[str, np.ndarray]] = None,
-        random_state: Optional[Union[int, np.random.RandomState]] = None,
-        axis: Optional[int] = None,
+        weights: str | np.ndarray | None = None,
+        random_state: int | np.random.RandomState | None = None,
+        axis: int | None = None,
         ignore_index: bool = False,
     ) -> "DataFrame":
         """
@@ -490,8 +487,8 @@ class DataFrame:
         self,
         axis: int = 0,
         how: str = "any",
-        thresh: Optional[int] = None,
-        subset: Optional[List[str]] = None,
+        thresh: int | None = None,
+        subset: list[str] | None = None,
         inplace: bool = False,
     ) -> Optional["DataFrame"]:
         """
@@ -527,12 +524,12 @@ class DataFrame:
 
     def fillna(
         self,
-        value: Optional[Any] = None,
-        method: Optional[str] = None,
-        axis: Optional[int] = None,
+        value: Any | None = None,
+        method: str | None = None,
+        axis: int | None = None,
         inplace: bool = False,
-        limit: Optional[int] = None,
-        downcast: Optional[Dict] = None,
+        limit: int | None = None,
+        downcast: dict | None = None,
     ) -> Optional["DataFrame"]:
         """
         Fill missing values.
@@ -575,7 +572,7 @@ class DataFrame:
         self,
         method: str = "linear",
         axis: int = 0,
-        limit: Optional[int] = None,
+        limit: int | None = None,
         inplace: bool = False,
         **kwargs: Any,
     ) -> Optional["DataFrame"]:
@@ -611,11 +608,11 @@ class DataFrame:
 
     def sum(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return sum of values."""
         result = self._data.sum(axis=axis, skipna=skipna, numeric_only=numeric_only, **kwargs)
         if isinstance(result, pd.Series):
@@ -624,11 +621,11 @@ class DataFrame:
 
     def mean(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return mean of values."""
         result = self._data.mean(axis=axis, skipna=skipna, numeric_only=numeric_only, **kwargs)
         if isinstance(result, pd.Series):
@@ -637,11 +634,11 @@ class DataFrame:
 
     def median(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return median of values."""
         result = self._data.median(axis=axis, skipna=skipna, numeric_only=numeric_only, **kwargs)
         if isinstance(result, pd.Series):
@@ -650,11 +647,11 @@ class DataFrame:
 
     def min(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return minimum value."""
         result = self._data.min(axis=axis, skipna=skipna, numeric_only=numeric_only, **kwargs)
         if isinstance(result, pd.Series):
@@ -663,11 +660,11 @@ class DataFrame:
 
     def max(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return maximum value."""
         result = self._data.max(axis=axis, skipna=skipna, numeric_only=numeric_only, **kwargs)
         if isinstance(result, pd.Series):
@@ -676,12 +673,12 @@ class DataFrame:
 
     def std(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         ddof: int = 1,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return standard deviation."""
         result = self._data.std(
             axis=axis, skipna=skipna, ddof=ddof, numeric_only=numeric_only, **kwargs
@@ -692,12 +689,12 @@ class DataFrame:
 
     def var(
         self,
-        axis: Optional[int] = None,
+        axis: int | None = None,
         skipna: bool = True,
         ddof: int = 1,
         numeric_only: bool = False,
         **kwargs: Any,
-    ) -> Union[Series, Any]:
+    ) -> Series | Any:
         """Return variance."""
         result = self._data.var(
             axis=axis, skipna=skipna, ddof=ddof, numeric_only=numeric_only, **kwargs
@@ -718,7 +715,7 @@ class DataFrame:
 
     def quantile(
         self,
-        q: Union[float, List[float]] = 0.5,
+        q: float | list[float] = 0.5,
         axis: int = 0,
         numeric_only: bool = True,
         interpolation: str = "linear",
@@ -739,13 +736,13 @@ class DataFrame:
         self,
         right: Union["DataFrame", pd.DataFrame],
         how: str = "inner",
-        on: Optional[Union[str, List[str]]] = None,
-        left_on: Optional[Union[str, List[str]]] = None,
-        right_on: Optional[Union[str, List[str]]] = None,
+        on: str | list[str] | None = None,
+        left_on: str | list[str] | None = None,
+        right_on: str | list[str] | None = None,
         left_index: bool = False,
         right_index: bool = False,
         suffixes: tuple = ("_x", "_y"),
-        validate: Optional[str] = None,
+        validate: str | None = None,
     ) -> "DataFrame":
         """
         Merge with another DataFrame.
@@ -793,7 +790,7 @@ class DataFrame:
     def join(
         self,
         other: Union["DataFrame", pd.DataFrame],
-        on: Optional[Union[str, List[str]]] = None,
+        on: str | list[str] | None = None,
         how: str = "left",
         lsuffix: str = "",
         rsuffix: str = "",
@@ -866,13 +863,13 @@ class DataFrame:
 
     def sort_values(
         self,
-        by: Union[str, List[str]],
+        by: str | list[str],
         axis: int = 0,
-        ascending: Union[bool, List[bool]] = True,
+        ascending: bool | list[bool] = True,
         inplace: bool = False,
         na_position: str = "last",
         ignore_index: bool = False,
-        key: Optional[Callable] = None,
+        key: Callable | None = None,
     ) -> Optional["DataFrame"]:
         """
         Sort by values.
@@ -930,13 +927,13 @@ class DataFrame:
     def sort_index(
         self,
         axis: int = 0,
-        level: Optional[Union[int, str, List]] = None,
-        ascending: Union[bool, List[bool]] = True,
+        level: int | str | list | None = None,
+        ascending: bool | list[bool] = True,
         inplace: bool = False,
         na_position: str = "last",
         sort_remaining: bool = True,
         ignore_index: bool = False,
-        key: Optional[Callable] = None,
+        key: Callable | None = None,
     ) -> Optional["DataFrame"]:
         """Sort by index."""
         if inplace:
@@ -966,7 +963,7 @@ class DataFrame:
     # Duplicate Handling
     # ======================================================================
 
-    def duplicated(self, subset: Optional[List[str]] = None, keep: str = "first") -> Series:
+    def duplicated(self, subset: list[str] | None = None, keep: str = "first") -> Series:
         """Return boolean Series denoting duplicate rows."""
         if subset:
             invalid = [col for col in subset if col not in self._data.columns]
@@ -977,7 +974,7 @@ class DataFrame:
 
     def drop_duplicates(
         self,
-        subset: Optional[List[str]] = None,
+        subset: list[str] | None = None,
         keep: str = "first",
         inplace: bool = False,
         ignore_index: bool = False,
@@ -1005,7 +1002,7 @@ class DataFrame:
         func: Callable,
         axis: int = 0,
         raw: bool = False,
-        result_type: Optional[str] = None,
+        result_type: str | None = None,
         args: tuple = (),
         **kwargs: Any,
     ) -> Union["DataFrame", Series]:
@@ -1039,9 +1036,7 @@ class DataFrame:
             return DataFrame(result)
         return Series(result)
 
-    def applymap(
-        self, func: Callable, na_action: Optional[str] = None, **kwargs: Any
-    ) -> "DataFrame":
+    def applymap(self, func: Callable, na_action: str | None = None, **kwargs: Any) -> "DataFrame":
         """
         Apply a function elementwise.
 
@@ -1088,8 +1083,8 @@ class DataFrame:
 
     def groupby(
         self,
-        by: Union[str, List[str]],
-        level: Optional[Union[int, str, List]] = None,
+        by: str | list[str],
+        level: int | str | list | None = None,
         as_index: bool = True,
         sort: bool = True,
         group_keys: bool = True,
@@ -1146,7 +1141,7 @@ class DataFrame:
     # I/O Methods
     # ======================================================================
 
-    def to_csv(self, path_or_buf: Optional[str] = None, **kwargs: Any) -> Optional[str]:
+    def to_csv(self, path_or_buf: str | None = None, **kwargs: Any) -> str | None:
         """Write DataFrame to CSV file."""
         return self._data.to_csv(path_or_buf, **kwargs)
 
@@ -1158,7 +1153,7 @@ class DataFrame:
         """Write DataFrame to Parquet file."""
         self._data.to_parquet(path, **kwargs)
 
-    def to_json(self, path_or_buf: Optional[str] = None, **kwargs: Any) -> Optional[str]:
+    def to_json(self, path_or_buf: str | None = None, **kwargs: Any) -> str | None:
         """Write DataFrame to JSON file."""
         return self._data.to_json(path_or_buf, **kwargs)
 
@@ -1166,7 +1161,7 @@ class DataFrame:
         self,
         name: str,
         con: Any,
-        schema: Optional[str] = None,
+        schema: str | None = None,
         if_exists: str = "fail",
         **kwargs: Any,
     ) -> None:

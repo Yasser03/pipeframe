@@ -5,8 +5,9 @@ Demonstrates a complete sales analysis pipeline.
 Author: Dr. Yasser Mustafa
 """
 
-from pipeframe import *
 import numpy as np
+
+from pipeframe import *
 
 # Generate sample sales data
 np.random.seed(42)

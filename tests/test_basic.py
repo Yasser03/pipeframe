@@ -4,19 +4,20 @@ Basic tests for PipeFrame core functionality.
 Author: Dr. Yasser Mustafa
 """
 
-import pytest
 import pandas as pd
+import pytest
+
 from pipeframe import (
     DataFrame,
-    filter,
-    define,
-    select,
     arrange,
+    define,
+    filter,
     group_by,
-    summarize,
     head,
-    tail,
+    select,
     shape,
+    summarize,
+    tail,
 )
 from pipeframe.exceptions import PipeFrameColumnError, PipeFrameExpressionError
 

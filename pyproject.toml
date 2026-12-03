@@ -104,7 +104,7 @@ source-include = ["tests/**", "CHANGELOG.md"]
 # ---------------------------------------------------------------------------
 [tool.ruff]
 line-length = 100
-extend-exclude = ["examples/*.ipynb"]
+extend-exclude = ["examples/*.ipynb", "*.md"]
 
 [tool.ruff.format]
 docstring-code-format = true

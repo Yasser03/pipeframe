@@ -4,7 +4,7 @@ PipeFrame Index implementation - enhanced pandas Index wrapper.
 This module provides an Index class that wraps pandas Index objects.
 """
 
-from typing import Any, List, Optional, Union
+from typing import Any, Union
 
 import numpy as np
 import pandas as pd
@@ -25,9 +25,9 @@ class Index:
     def __init__(
         self,
         data: Any = None,
-        dtype: Optional[Any] = None,
+        dtype: Any | None = None,
         copy: bool = False,
-        name: Optional[str] = None,
+        name: str | None = None,
     ):
         """Initialize a PipeFrame Index."""
         if isinstance(data, pd.Index):
@@ -60,7 +60,7 @@ class Index:
         return self._data.values
 
     @property
-    def name(self) -> Optional[str]:
+    def name(self) -> str | None:
         """Return the name of the Index."""
         return self._data.name
 
@@ -97,7 +97,7 @@ class Index:
         """Convert to numpy array."""
         return self._data.to_numpy()
 
-    def to_list(self) -> List[Any]:
+    def to_list(self) -> list[Any]:
         """Convert to Python list."""
         return self._data.tolist()
 

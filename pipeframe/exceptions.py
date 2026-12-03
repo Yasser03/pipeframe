@@ -5,20 +5,16 @@ This module defines all custom exceptions used throughout PipeFrame,
 providing better error messages and exception handling.
 """
 
-from typing import List, Optional
-
 
 class PipeFrameError(Exception):
     """Base exception for all PipeFrame-related errors."""
-
-    pass
 
 
 class PipeFrameTypeError(PipeFrameError, TypeError):
     """Raised when an operation receives an argument of inappropriate type."""
 
     def __init__(
-        self, message: str, expected_type: Optional[type] = None, got_type: Optional[type] = None
+        self, message: str, expected_type: type | None = None, got_type: type | None = None
     ):
         if expected_type and got_type:
             message = f"{message} Expected {expected_type.__name__}, got {got_type.__name__}"
@@ -28,13 +24,11 @@ class PipeFrameTypeError(PipeFrameError, TypeError):
 class PipeFrameValueError(PipeFrameError, ValueError):
     """Raised when an operation receives an argument with inappropriate value."""
 
-    pass
-
 
 class PipeFrameColumnError(PipeFrameError, KeyError):
     """Raised when a referenced column doesn't exist in the DataFrame."""
 
-    def __init__(self, column: str, available: Optional[List[str]] = None):
+    def __init__(self, column: str, available: list[str] | None = None):
         message = f"Column '{column}' not found"
         if available:
             message += f". Available columns: {available}"
@@ -44,7 +38,7 @@ class PipeFrameColumnError(PipeFrameError, KeyError):
 class PipeFrameExpressionError(PipeFrameError):
     """Raised when an expression cannot be evaluated."""
 
-    def __init__(self, expression: str, reason: Optional[str] = None):
+    def __init__(self, expression: str, reason: str | None = None):
         message = f"Invalid expression: '{expression}'"
         if reason:
             message += f" - {reason}"
@@ -54,13 +48,9 @@ class PipeFrameExpressionError(PipeFrameError):
 class PipeFrameGroupByError(PipeFrameError):
     """Raised when a group-by operation fails."""
 
-    pass
-
 
 class PipeFrameIOError(PipeFrameError, IOError):
     """Raised when an I/O operation fails."""
-
-    pass
 
 
 class PipeFrameEmptyDataError(PipeFrameError):
