@@ -79,6 +79,17 @@ from .utils.helpers import (
 from .verbs.groupby import GroupBy
 
 # Core verbs
+from .verbs.join import (
+    anti_join,
+    bind_cols,
+    bind_rows,
+    cross_join,
+    full_join,
+    inner_join,
+    left_join,
+    right_join,
+    semi_join,
+)
 from .verbs.manipulate import (
     arrange,
     case_when,
@@ -97,6 +108,7 @@ from .verbs.manipulate import (
     matches,
     mutate,
     one_of,
+    order_by,
     rename,
     select,
     shape,
@@ -106,6 +118,7 @@ from .verbs.manipulate import (
     summarize,
     tail,
     ungroup,
+    where,
 )
 
 # Reshape operations
@@ -122,6 +135,16 @@ from .verbs.reshape import (
     transpose,
     unite,
     unstack,
+)
+from .verbs.tidy import (
+    count,
+    drop,
+    drop_na,
+    fill,
+    fill_na,
+    pull,
+    replace_na,
+    sample,
 )
 
 # Export public interface
@@ -142,6 +165,8 @@ __all__ = [
     "select",
     "filter",
     "filter_rows",
+    "where",
+    "order_by",
     "arrange",
     "group_by",
     "summarize",
@@ -154,6 +179,23 @@ __all__ = [
     "ungroup",
     "rename",
     "distinct",
+    "count",
+    "drop",
+    "drop_na",
+    "fill",
+    "fill_na",
+    "pull",
+    "replace_na",
+    "sample",
+    "anti_join",
+    "bind_cols",
+    "bind_rows",
+    "cross_join",
+    "full_join",
+    "inner_join",
+    "left_join",
+    "right_join",
+    "semi_join",
     "slice_rows",
     # Conditional functions
     "if_else",

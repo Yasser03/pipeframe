@@ -96,6 +96,10 @@ class Verb:
         Name shown in ``repr`` (normally the verb that created it).
     args, kwargs :
         Arguments the verb was created with, used only for ``repr``.
+    grouped : callable, optional
+        ``grouped(frame, codes)`` computing the same result for grouped data in
+        one pass (``codes`` is the group number of every row). Used by
+        ``define`` for helpers such as ``if_else`` and ``case_when``.
 
     Examples
     --------
@@ -106,7 +110,7 @@ class Verb:
     >>> pd_df >> step  # works on plain pandas DataFrames too
     """
 
-    __slots__ = ("_args", "_func", "_kwargs", "_name")
+    __slots__ = ("_args", "_func", "_grouped", "_kwargs", "_name")
 
     # Make numpy defer to __rrshift__ instead of broadcasting ``ndarray >> verb``.
     __array_ufunc__ = None
@@ -117,6 +121,7 @@ class Verb:
         name: str,
         args: tuple[Any, ...] = (),
         kwargs: dict[str, Any] | None = None,
+        grouped: Callable[[Any, Any], Any] | None = None,
     ) -> None:
         if not callable(func):
             raise PipeFrameTypeError(f"Verb requires a callable, got {type(func).__name__}")
@@ -124,6 +129,7 @@ class Verb:
         self._name = name
         self._args = args
         self._kwargs = kwargs or {}
+        self._grouped = grouped
 
     @property
     def name(self) -> str:

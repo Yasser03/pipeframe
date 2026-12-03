@@ -365,7 +365,7 @@ def _peek_impl(
     return df
 
 
-def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Verb:
+def peek(arg: Any = None, n: int = 5, where: str = "head") -> Verb:
     """
     Quick peek at data - curry-friendly wrapper for pipe operator.
 
@@ -387,6 +387,7 @@ def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Verb:
     --------
     >>> result = df >> peek("Checking progress") >> define(x="y * 2")
     >>> result = df >> peek(3) >> define(x="y * 2")
+    >>> result = df >> peek(n=3, where="tail")
     """
     message = None
     if isinstance(arg, str):
@@ -394,7 +395,13 @@ def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Verb:
     elif isinstance(arg, int):
         n = arg
 
-    return Verb(lambda df: _peek_impl(df, n, where, message), "peek", (arg,))
+    args = () if arg is None else (arg,)
+    shown: dict[str, Any] = {}
+    if not isinstance(arg, int) and n != 5:
+        shown["n"] = n
+    if where != "head":
+        shown["where"] = where
+    return Verb(lambda df: _peek_impl(df, n, where, message), "peek", args, shown)
 
 
 def describe_pipeline(df: DataFrame, *operations: Callable) -> None:

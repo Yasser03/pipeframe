@@ -29,13 +29,17 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..core import functions
 from ..core.dataframe import DataFrame
 from ..core.expressions import (
     ParsedExpression,
+    as_mask,
     capture_scope,
     evaluate,
     evaluate_node,
+    group_codes,
     parse,
+    per_group,
     row_mask,
 )
 from ..core.verb import Verb, verb
@@ -56,10 +60,24 @@ Scope = Mapping[str, Any]
 # =============================================================================
 
 
-def _define_impl(
-    df: DataFrame | pd.DataFrame, scope: Scope | None = None, /, **kwargs: Any
-) -> DataFrame:
+def _grouping(grouped: GroupBy) -> tuple[pd.DataFrame, np.ndarray]:
+    """The rows behind ``grouped`` and the group number of every row."""
+    return grouped._df._data, group_codes(grouped._grouped)
+
+
+def _each_group(
+    data: pd.DataFrame, codes: np.ndarray, func: Callable[[DataFrame], Any], what: str
+) -> pd.Series:
+    """Call ``func`` on every group (as a DataFrame) and combine the per-row results."""
+    rows = data.reset_index(drop=True)
+    result = per_group(rows, codes, lambda group: _unwrap(func(DataFrame(group))), what)
+    return result.set_axis(data.index)
+
+
+def _define_impl(df: Any, scope: Scope | None = None, /, **kwargs: Any) -> Any:
     """Create or modify columns. Use :func:`define` in pipelines."""
+    if isinstance(df, GroupBy):
+        return _define_grouped(df, scope, kwargs)
     result = _frame(df, "define").copy()
 
     for col_name, expr in kwargs.items():
@@ -81,6 +99,23 @@ def _define_impl(
     return DataFrame(result)
 
 
+def _define_grouped(grouped: GroupBy, scope: Scope | None, kwargs: dict[str, Any]) -> GroupBy:
+    """``define`` within groups: aggregates and window functions see one group at a time."""
+    data, codes = _grouping(grouped)
+    result = data.copy()
+    for col_name, expr in kwargs.items():
+        if isinstance(expr, str):
+            value = evaluate(result, expr, scope, groups=codes)
+        elif isinstance(expr, Verb) and expr._grouped is not None:
+            value = expr._grouped(result, codes)
+        elif callable(expr):
+            value = _each_group(result, codes, expr, f"callable for '{col_name}'")
+        else:
+            value = expr
+        result[col_name] = _unwrap(value)
+    return grouped._with_data(DataFrame(result))
+
+
 def define(**kwargs: Any) -> Verb:
     """
     Create or modify columns.
@@ -97,6 +132,15 @@ def define(**kwargs: Any) -> Verb:
     Verb
         Verb that adds the columns when applied to a DataFrame.
 
+    Notes
+    -----
+    Expressions can use aggregates (``mean(x)``, ``n()``...), whose value is
+    repeated on every row, and window functions (``lag(x)``, ``cumsum(x)``,
+    ``row_number()``, ``min_rank(x)``, ``rolling_mean(x, 3)``...).
+
+    On grouped data (after :func:`group_by`) both work within each group, and
+    the result stays grouped. Callables then receive one group at a time.
+
     Security
     --------
     Expressions are validated before evaluation (no dunder access, file I/O or
@@ -110,6 +154,16 @@ def define(**kwargs: Any) -> Verb:
     >>> df >> define(tax="price * @rate")  # reference Python variables with @
     >>> df >> define(log_x="np.log(x)")
     >>> df >> define(category=if_else("value > 0", "positive", "negative"))
+    >>> df >> define(size='"big" if value > 100 else "small"')
+    >>> (
+    ...     df
+    ...     >> group_by("store")
+    ...     >> define(
+    ...         share="sales / sum(sales)",
+    ...         previous="lag(sales)",
+    ...         rank="min_rank(desc(sales))",
+    ...     )
+    ... )
     """
     scope = capture_scope(*kwargs.values())
     return Verb(lambda df: _define_impl(df, scope, **kwargs), "define", (), kwargs)
@@ -119,8 +173,12 @@ def define(**kwargs: Any) -> Verb:
 mutate = define
 
 
-def _select_impl(df: DataFrame | pd.DataFrame, *args: Any) -> DataFrame:
+def _select_impl(df: Any, *args: Any) -> Any:
     """Select columns by name, range or predicate. Use :func:`select` in pipelines."""
+    if isinstance(df, GroupBy):  # grouping columns are always kept, like dplyr
+        chosen = _select_impl(df._df, *args)
+        keep = [col for col in df.group_columns if col not in chosen.columns]
+        return df._with_data(DataFrame(df._df._data[keep + list(chosen.columns)]))
     data = _frame(df, "select")
     all_cols = list(data.columns)
 
@@ -184,24 +242,19 @@ def select(*args: Any) -> Verb:
 # =============================================================================
 
 
-def _filter_impl(df: Any, scope: Scope | None, conditions: tuple[Any, ...]) -> DataFrame:
-    data = _frame(df, "filter")
+def _filter_impl(df: Any, scope: Scope | None, conditions: tuple[Any, ...]) -> Any:
     if not conditions:
         raise PipeFrameValueError("filter() needs at least one condition")
+    if isinstance(df, GroupBy):
+        data, codes = _grouping(df)
+    else:
+        data, codes = _frame(df, "filter"), None
 
     mask: Any = np.ones(len(data), dtype=bool)
     for condition in conditions:
-        if isinstance(condition, str):
-            current = row_mask(data, condition, scope)
-        elif callable(condition):
-            current = _unwrap(condition(DataFrame(data)))
-        else:
-            raise PipeFrameTypeError(
-                "Filter condition must be a string expression or a callable",
-                expected_type=str,
-                got_type=type(condition),
-            )
-        mask = mask & np.asarray(current, dtype=bool)
+        mask = mask & _condition_mask(data, condition, scope or {}, codes)
+    if isinstance(df, GroupBy):
+        return df._with_data(DataFrame(data.loc[mask]))
     return DataFrame(data.loc[mask])
 
 
@@ -226,6 +279,12 @@ def filter(*conditions: str | Callable[..., Any]) -> Verb:
         Boolean expressions (combined with AND) or callables returning a
         boolean Series. Use ``@name`` to reference Python variables.
 
+    Notes
+    -----
+    On grouped data, aggregates and window functions work within each group
+    (``filter("salary == max(salary)")`` keeps the top earner of every
+    group) and the result stays grouped.
+
     Examples
     --------
     >>> df >> filter("age > 30")
@@ -238,8 +297,19 @@ def filter(*conditions: str | Callable[..., Any]) -> Verb:
     return Verb(lambda df: _filter_impl(df, scope, conditions), "filter", conditions)
 
 
-def _arrange_impl(df: DataFrame | pd.DataFrame, *columns: Any, **kwargs: Any) -> DataFrame:
+#: Alias of :func:`filter` (reads well for SQL users).
+def where(*conditions: str | Callable[..., Any]) -> Verb:
+    """Alias of :func:`filter`."""
+    scope = capture_scope(*conditions)
+    return Verb(lambda df: _filter_impl(df, scope, conditions), "where", conditions)
+
+
+def _arrange_impl(df: Any, *columns: Any, **kwargs: Any) -> Any:
     """Sort rows. Use :func:`arrange` in pipelines."""
+    if isinstance(df, GroupBy):  # sorts all rows (optionally by group first), keeps groups
+        by_group = kwargs.pop("by_group", False)
+        keys = tuple(df.group_columns) if by_group else ()
+        return df._with_data(_arrange_impl(df._df, *keys, *columns, **kwargs))
     data = _frame(df, "arrange")
     if not columns:
         raise PipeFrameValueError("Must specify at least one column to sort by")
@@ -279,7 +349,8 @@ def arrange(*columns: Any, **kwargs: Any) -> Verb:
     *columns : str or desc(str)
         Column names to sort by. Prefix with '-' or use desc() for descending.
     **kwargs
-        ``na_position``: 'first' or 'last' (default).
+        ``na_position``: 'first' or 'last' (default). ``by_group=True`` sorts
+        grouped data by the grouping columns first.
 
     Examples
     --------
@@ -288,6 +359,10 @@ def arrange(*columns: Any, **kwargs: Any) -> Verb:
     >>> df >> arrange(desc("score"), "id")
     """
     return Verb(lambda df: _arrange_impl(df, *columns, **kwargs), "arrange", columns, kwargs)
+
+
+#: Alias of :func:`arrange`.
+order_by = arrange
 
 
 @verb
@@ -375,27 +450,40 @@ def distinct(*columns: str, **kwargs: Any) -> Verb:
 # =============================================================================
 
 
-def _rename_impl(df: DataFrame | pd.DataFrame, **kwargs: Any) -> DataFrame:
-    """Rename columns (``new=old``). Use :func:`rename` in pipelines."""
+def _rename_impl(
+    df: DataFrame | pd.DataFrame, mapping: Mapping[Hashable, Hashable] | None = None, **kwargs: Any
+) -> DataFrame:
+    """Rename columns. Use :func:`rename` in pipelines."""
     data = _frame(df, "rename")
-    _check_columns(data, list(kwargs.values()))
-    return DataFrame(data.rename(columns={old: new for new, old in kwargs.items()}))
+    renames: dict[Hashable, Hashable] = dict(mapping or {})
+    renames.update({old: new for new, old in kwargs.items()})
+    _check_columns(data, list(renames))
+    return DataFrame(data.rename(columns=renames))
 
 
-def rename(**kwargs: Any) -> Verb:
+def rename(mapping: Mapping[Hashable, Hashable] | None = None, /, **kwargs: Any) -> Verb:
     """
     Rename columns.
 
     Parameters
     ----------
+    mapping : dict, optional
+        ``{old_name: new_name}``, as in :meth:`pandas.DataFrame.rename`.
     **kwargs
-        Mapping of ``new_name='old_name'``.
+        ``new_name='old_name'`` pairs, as in dplyr.
 
     Examples
     --------
-    >>> df >> rename(customer_id="cid", customer_name="name")
+    >>> df >> rename(customer_id="cid", customer_name="name")  # new='old'
+    >>> df >> rename({"cid": "customer_id"})  # {old: new}
     """
-    return Verb(lambda df: _rename_impl(df, **kwargs), "rename", (), kwargs)
+    if mapping is not None and not isinstance(mapping, Mapping):
+        raise PipeFrameTypeError(
+            f"rename() takes a {{old: new}} dict and/or new='old' pairs, "
+            f"got {type(mapping).__name__}"
+        )
+    args = () if mapping is None else (dict(mapping),)
+    return Verb(lambda df: _rename_impl(df, mapping, **kwargs), "rename", args, kwargs)
 
 
 # =============================================================================
@@ -424,11 +512,11 @@ def group_by(*columns: str) -> Verb:
     return Verb(lambda df: _group_by_impl(df, *columns), "group_by", columns)
 
 
-# Aggregation functions understood inside summarize() expressions.
-_AGG_ALIASES = {"n": "size", "n_distinct": "nunique"}
-_AGG_FUNCTIONS = frozenset(
+# Aggregation functions understood inside summarize() expressions:
+# ``mean(x)`` and, pandas-style, ``x.mean()``.
+_AGG_FUNCTIONS = frozenset(functions.AGGREGATES)
+_AGG_METHODS = frozenset(
     {
-        "size",
         "count",
         "sum",
         "mean",
@@ -439,14 +527,11 @@ _AGG_FUNCTIONS = frozenset(
         "var",
         "sem",
         "prod",
-        "first",
-        "last",
         "nunique",
         "any",
         "all",
         "skew",
         "quantile",
-        *_AGG_ALIASES,
     }
 )
 _AGG_PREFIX = "_pf_agg"
@@ -479,6 +564,7 @@ class _SummaryPlan:
     """How to compute each summarize() output from a set of aggregations."""
 
     frame: pd.DataFrame
+    groups: np.ndarray | None = None
     aggregations: dict[str, _Aggregation] = field(default_factory=dict)
     outputs: list[tuple[str, str, Any]] = field(default_factory=list)
     temp_columns: int = 0
@@ -493,10 +579,18 @@ class _SummaryPlan:
 
 
 def _is_aggregation(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Name):
+        return node.func.id in _AGG_FUNCTIONS
+    # x.mean(), (price * qty).sum() - but not np.mean(...) or x.str.count("a")
     return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in _AGG_FUNCTIONS
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr in _AGG_METHODS
+        and not (isinstance(node.func.value, ast.Name) and node.func.value.id in ("np", "pd"))
+        and not (
+            isinstance(node.func.value, ast.Attribute) and node.func.value.attr in ("str", "dt")
+        )
     )
 
 
@@ -504,18 +598,22 @@ def _plan_aggregation(
     node: ast.Call, plan: _SummaryPlan, parsed: ParsedExpression, scope: Scope
 ) -> str:
     """Register the aggregation called by ``node`` and return its result column."""
-    called = node.func.id if isinstance(node.func, ast.Name) else ""
-    func = _AGG_ALIASES.get(called, called)
-    if func == "count" and not node.args:
+    target: ast.expr | None
+    if isinstance(node.func, ast.Attribute):  # method form: x.mean(...)
+        called, target, extra = node.func.attr, node.func.value, node.args
+    else:
+        called = node.func.id if isinstance(node.func, ast.Name) else ""
+        target, extra = (node.args[0], node.args[1:]) if node.args else (None, [])
+    func = functions.AGGREGATES[called]
+    if func == "count" and target is None:
         func = "size"  # count() == n(): rows per group
 
     column: Hashable | None = None
     if func != "size":
-        if not node.args:
+        if target is None:
             raise PipeFrameExpressionError(
                 parsed.text, f"{called}() needs a column, e.g. {called}(x)"
             )
-        target = node.args[0]
         if any(_is_aggregation(sub) for sub in ast.walk(target)):
             raise PipeFrameExpressionError(parsed.text, "nested aggregations are not supported")
         if isinstance(target, ast.Name) and target.id in plan.frame.columns:
@@ -525,10 +623,11 @@ def _plan_aggregation(
             if column not in plan.frame.columns:
                 raise PipeFrameColumnError(column, list(plan.frame.columns))
         else:
-            column = plan.add_temp_column(evaluate_node(plan.frame, target, parsed, scope))
+            values = evaluate_node(plan.frame, target, parsed, scope, plan.groups)
+            column = plan.add_temp_column(values)
 
     try:
-        args = tuple(ast.literal_eval(arg) for arg in node.args[1:])
+        args = tuple(ast.literal_eval(arg) for arg in extra)
         kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in node.keywords if kw.arg}
     except ValueError:
         raise PipeFrameExpressionError(
@@ -596,7 +695,8 @@ def _summarize_impl(grouped_df: Any, scope: Scope | None = None, /, **kwargs: An
     else:
         by, options, source = None, {}, _frame(grouped_df, "summarize")
 
-    plan = _SummaryPlan(source)
+    groups = None if by is None else group_codes(source.groupby(by, **options))
+    plan = _SummaryPlan(source, groups)
     for name, spec in kwargs.items():
         _plan_output(name, spec, plan, scope)
 
@@ -699,13 +799,23 @@ def ungroup(df: Any) -> DataFrame:
 # =============================================================================
 
 
-def _condition_mask(data: pd.DataFrame, condition: Any, scope: Scope) -> Any:
+def _condition_mask(
+    data: pd.DataFrame, condition: Any, scope: Scope, groups: np.ndarray | None = None
+) -> np.ndarray:
+    """Boolean array for a string or callable condition (per group when ``groups``)."""
     if isinstance(condition, str):
-        return row_mask(data, condition, scope)
+        return row_mask(data, condition, scope, groups)
     if callable(condition):
-        return np.asarray(_unwrap(condition(DataFrame(data))), dtype=bool)
+        what = getattr(condition, "__name__", "condition")
+        if groups is None:
+            result = _unwrap(condition(DataFrame(data)))
+        else:
+            result = _each_group(data, groups, condition, what)
+        return as_mask(result, data, what)
     raise PipeFrameTypeError(
-        f"Condition must be a string expression or callable, got {type(condition).__name__}"
+        "Condition must be a string expression or a callable",
+        expected_type=str,
+        got_type=type(condition),
     )
 
 
@@ -719,14 +829,18 @@ def if_else(condition: str | Callable[..., Any], true_value: Any, false_value: A
     """
     scope = capture_scope(condition)
 
-    def apply_if_else(df: Any) -> pd.Series:
-        data = _frame(df, "if_else")
-        mask = _condition_mask(data, condition, scope)
+    def compute(data: pd.DataFrame, groups: np.ndarray | None = None) -> pd.Series:
+        mask = _condition_mask(data, condition, scope, groups)
         return pd.Series(
             np.where(mask, _unwrap(true_value), _unwrap(false_value)), index=data.index
         )
 
-    return Verb(apply_if_else, "if_else", (condition, true_value, false_value))
+    return Verb(
+        lambda df: compute(_frame(df, "if_else")),
+        "if_else",
+        (condition, true_value, false_value),
+        grouped=compute,
+    )
 
 
 def case_when(*conditions: tuple[str | Callable[..., Any], Any], default: Any = None) -> Verb:
@@ -753,14 +867,19 @@ def case_when(*conditions: tuple[str | Callable[..., Any], Any], default: Any = 
             )
     scope = capture_scope(*(condition for condition, _ in conditions))
 
-    def apply_case_when(df: Any) -> pd.Series:
-        data = _frame(df, "case_when")
-        masks = [_condition_mask(data, condition, scope) for condition, _ in conditions]
+    def compute(data: pd.DataFrame, groups: np.ndarray | None = None) -> pd.Series:
+        masks = [_condition_mask(data, condition, scope, groups) for condition, _ in conditions]
         choices = [_unwrap(value) for _, value in conditions]
         return pd.Series(np.select(masks, choices, default=default), index=data.index)
 
     kwargs = {"default": default} if default is not None else {}
-    return Verb(apply_case_when, "case_when", conditions, kwargs)
+    return Verb(
+        lambda df: compute(_frame(df, "case_when")),
+        "case_when",
+        conditions,
+        kwargs,
+        grouped=compute,
+    )
 
 
 # =============================================================================

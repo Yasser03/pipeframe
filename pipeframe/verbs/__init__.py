@@ -9,6 +9,17 @@ This module provides all the data manipulation verbs including:
 """
 
 from .groupby import GroupBy
+from .join import (
+    anti_join,
+    bind_cols,
+    bind_rows,
+    cross_join,
+    full_join,
+    inner_join,
+    left_join,
+    right_join,
+    semi_join,
+)
 from .manipulate import (
     arrange,
     case_when,
@@ -27,6 +38,7 @@ from .manipulate import (
     matches,
     mutate,
     one_of,
+    order_by,
     rename,
     select,
     shape,
@@ -36,6 +48,7 @@ from .manipulate import (
     summarize,
     tail,
     ungroup,
+    where,
 )
 from .reshape import (
     gather,
@@ -51,6 +64,16 @@ from .reshape import (
     unite,
     unstack,
 )
+from .tidy import (
+    count,
+    drop,
+    drop_na,
+    fill,
+    fill_na,
+    pull,
+    replace_na,
+    sample,
+)
 
 __all__ = [
     # Manipulation verbs
@@ -59,6 +82,8 @@ __all__ = [
     "select",
     "filter",
     "filter_rows",
+    "where",
+    "order_by",
     "arrange",
     "group_by",
     "summarize",
@@ -71,6 +96,23 @@ __all__ = [
     "ungroup",
     "rename",
     "distinct",
+    "count",
+    "drop",
+    "drop_na",
+    "fill",
+    "fill_na",
+    "pull",
+    "replace_na",
+    "sample",
+    "anti_join",
+    "bind_cols",
+    "bind_rows",
+    "cross_join",
+    "full_join",
+    "inner_join",
+    "left_join",
+    "right_join",
+    "semi_join",
     "slice_rows",
     "if_else",
     "case_when",

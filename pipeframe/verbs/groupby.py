@@ -6,6 +6,7 @@ Provides group-by-apply-combine functionality with verb interface.
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable
 from typing import Any
 
@@ -42,6 +43,7 @@ class GroupBy:
         """Initialize GroupBy."""
         self._df = df if isinstance(df, DataFrame) else DataFrame(df)
         self._by = [by] if isinstance(by, str) else by
+        self._level = level
         # Kept so verbs such as summarize() can regroup derived columns consistently.
         self._options: dict[str, Any] = {
             "sort": sort,
@@ -64,8 +66,25 @@ class GroupBy:
             raise PipeFrameGroupByError(f"Cannot pipe to non-callable: {type(other).__name__}")
         return pipe(self, other)
 
+    def _header(self) -> str:
+        keys = self._by if self._by is not None else [f"level {self._level}"]
+        return f"# Groups: {', '.join(map(str, keys))} [{self.ngroups}]"
+
     def __repr__(self) -> str:
-        return f"<pipeframe.GroupBy by={self._by} ngroups={self.ngroups}>"
+        return f"{self._header()}\n{self._df!r}"
+
+    def _repr_html_(self) -> str:
+        table = self._df._repr_html_() or f"<pre>{html.escape(repr(self._df))}</pre>"
+        return f"<p><code>{html.escape(self._header())}</code></p>{table}"
+
+    def _with_data(self, data: Any) -> GroupBy:
+        """The same grouping applied to new rows/columns (used by grouped verbs)."""
+        return GroupBy(data, self._by, level=self._level, **self._options)
+
+    @property
+    def group_columns(self) -> list[Any]:
+        """Columns the data is grouped by."""
+        return list(self._by or [])
 
     def __len__(self) -> int:
         """Number of groups."""
