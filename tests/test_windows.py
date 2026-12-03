@@ -274,3 +274,80 @@ def test_columns_named_like_functions_still_work():
     out = df >> define(total="lag + mean", prev="lag(lag)")
     assert col(out, "total") == [4, 6]
     assert pd.isna(col(out, "prev")[0])
+
+
+# ---------------------------------------------------------------------------
+# Time series: windows over time, floor_date, round
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def visits() -> DataFrame:
+    dates = pd.to_datetime(
+        ["2024-01-01", "2024-01-02", "2024-01-05", "2024-01-09", "2024-01-03", "2024-01-04"]
+    )
+    frame = DataFrame(
+        {"store": ["a", "a", "a", "a", "b", "b"], "date": dates, "n": [1, 2, 4, 8, 10, 20]}
+    )
+    return DataFrame(frame.to_pandas().sample(frac=1, random_state=3))  # any row order
+
+
+def test_time_based_rolling_window_matches_pandas(visits):
+    out = visits >> group_by("store") >> define(w="rolling_sum(n, '3D', on=date)") >> ungroup()
+    pdf = visits.to_pandas().sort_values("date")
+    expected = pdf.groupby("store").rolling("3D", on="date")["n"].sum()  # by (store, date)
+    got = out.to_pandas().sort_values(["store", "date"])["w"]
+    assert got.to_list() == expected.astype(float).to_list()
+
+
+def test_time_window_ungrouped_and_by_name(visits):
+    by_column = visits >> define(w="rolling_sum(n, '3D', on=date)") >> arrange("date")
+    by_name = visits >> define(w="rolling_sum(n, '3D', on='date')") >> arrange("date")
+    assert col(by_column, "w") == [1.0, 3.0, 13.0, 32.0, 34.0, 8.0]
+    assert col(by_name, "w") == col(by_column, "w")
+    last_two = visits >> define(w="rolling_sum(n, 2, on=date)") >> arrange("date")
+    assert col(last_two, "w")[1:] == [3.0, 12.0, 30.0, 24.0, 12.0]  # two rows, in date order
+
+
+def test_time_window_needs_dates(visits):
+    with pytest.raises(PipeFrameExpressionError, match="on=date"):
+        visits >> define(w="rolling_mean(n, '7D')")
+
+
+def test_floor_date_and_monthly_totals():
+    days = DataFrame(
+        {"date": pd.date_range("2024-01-01", periods=90, freq="D"), "sales": np.arange(90)}
+    )
+    monthly = (
+        days
+        >> define(month='floor_date(date, "month")')
+        >> group_by("month")
+        >> summarize(total="sum(sales)", days="n()")
+    )
+    assert col(monthly, "days") == [31, 29, 30]
+    assert col(monthly, "month")[1] == pd.Timestamp("2024-02-01")
+    weeks = days >> define(week='floor_date(date, "week")')
+    assert col(weeks, "week")[6] == pd.Timestamp("2024-01-01")  # Sunday 7th: weeks start Monday
+
+
+@pytest.mark.parametrize(
+    ("unit", "expected"),
+    [
+        ("year", "2024-01-01"),
+        ("quarter", "2024-04-01"),
+        ("month", "2024-05-01"),
+        ("week", "2024-05-13"),
+        ("day", "2024-05-17"),
+        ("hour", "2024-05-17 13:00"),
+        ("15min", "2024-05-17 13:45"),
+    ],
+)
+def test_floor_date_units(unit, expected):
+    df = DataFrame({"t": pd.to_datetime(["2024-05-17 13:47"])})
+    out = df >> define(f=f"floor_date(t, '{unit}')")
+    assert col(out, "f") == [pd.Timestamp(expected)]
+
+
+def test_round():
+    df = DataFrame({"x": [1.234, 5.678]})
+    assert col(df >> define(r="round(x, 1)", z="round(x)"), "r") == [1.2, 5.7]

@@ -24,6 +24,8 @@ from pipeframe import (
     rename,
     replace_na,
     sample,
+    slice_max,
+    slice_min,
     starts_with,
     where,
 )
@@ -141,3 +143,55 @@ def test_peek_respects_n(df):
     assert "n=2" in buffer.getvalue()
     assert out.shape == df.shape
     assert repr(peek(n=2)) == "peek(n=2)"
+
+
+@pytest.fixture
+def pay() -> DataFrame:
+    return DataFrame(
+        {
+            "dept": ["a", "a", "a", "b", "b", None, "b"],
+            "salary": [10, 30, 30, 50, 20, 99, np.nan],
+            "cost": [1, 2, 3, 4, 5, 6, 7],
+        },
+        index=list("pqrstuv"),
+    )
+
+
+def test_slice_max_and_min(pay):
+    top = pay >> slice_max("salary", n=2)
+    assert list(top.index) == ["u", "s"]  # largest first, index kept
+    assert list((pay >> slice_min("salary")).index) == ["p"]
+    assert list((pay >> slice_max("salary", n=3)).index) == ["u", "s", "q", "r"]  # ties kept
+    no_ties = pay >> slice_max("salary", n=3, with_ties=False)
+    assert list(no_ties.index) == ["u", "s", "q"]
+    assert len(pay >> slice_max("salary", n=0)) == 0
+
+
+def test_slice_per_group(pay):
+    best = pay >> group_by("dept") >> slice_max("salary")
+    assert isinstance(best, GroupBy)  # stays grouped, like filter()
+    assert list(best.ungroup().index) == ["q", "r", "s"]
+    cheapest = pay >> group_by("dept") >> slice_min("salary", with_ties=False)
+    assert list(cheapest.ungroup().index) == ["p", "t"]
+    half = pay >> group_by("dept") >> slice_max("salary", prop=0.5)  # 1 row of 3, plus ties
+    assert list(half.ungroup().index) == ["q", "r", "s"]
+
+
+def test_slice_by_expression(pay):
+    assert list((pay >> slice_max("salary / cost", n=2)).index) == ["u", "q"]
+    above = pay >> group_by("dept") >> slice_max("salary - mean(salary)")
+    assert list(above.ungroup().index) == ["q", "r", "s"]
+    factor = -1
+    assert list((pay >> slice_max("salary * @factor")).index) == ["p"]
+
+
+def test_slice_nullable_and_errors(pay):
+    counts = DataFrame({"n": pd.array([1, None, 3, 3, 5], dtype="Int64")})
+    assert list((counts >> slice_max("n", n=2)).index) == [4, 2, 3]
+    assert repr(slice_max("salary", n=3)) == "slice_max('salary', n=3)"
+    with pytest.raises(PipeFrameValueError, match="not both"):
+        slice_max("salary", n=1, prop=0.5)
+    with pytest.raises(PipeFrameValueError, match="whole number"):
+        slice_max("salary", n=-1)
+    with pytest.raises(PipeFrameValueError, match="between 0 and 1"):
+        slice_min("salary", prop=2)
