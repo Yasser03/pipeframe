@@ -75,6 +75,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   functions take a time window and the dates, per group and in date order.
 - `floor_date(x, unit)` buckets dates by year, quarter, month, week, day, hour,
   minute or any pandas frequency; `round(x, digits)` in expressions.
+- **`complete()`** adds the missing combinations of values (e.g. weeks without sales),
+  with `fill=` values and tuples for combinations that exist. Integer columns stay
+  integers. Grouped data is completed group by group. **`full_seq(step)`** fills the
+  gaps between the smallest and largest value of a number or date column (`1`,
+  `'week'`, `'month'`, `'7D'`, ...) and rejects values that are off the grid.
+- **`nest()` / `unnest()`**: one row per group with a column of DataFrames, and back.
+  `unnest()` also expands list columns (several side by side), with `keep_empty=`.
+  Tables held in cells print as `<DataFrame [rows x columns]>`.
+- **`plot()`** ends a pipeline with a matplotlib chart and returns the Axes:
+  - `kind` is line, scatter, bar, barh, area, hist or box;
+  - `y` may be an expression (evaluated per group) or a list of columns;
+  - one series per group or `color=` value, with a legend from two series on;
+  - lines are drawn in `x` order, dates get compact labels;
+  - styling comes from matplotlib, and extra keywords are passed through.
+
+  Needs the `plot` extra (`pip install "pipeframe[plot]"`).
 - `rename({old: new})` accepts a dict as well as `new='old'` keywords.
 - `summarize` accepts method-style aggregates (`'sku.nunique()'`, `'(price * qty).sum()'`).
 - Grouped data prints with a `# Groups: dept [3]` header, also in notebooks.
@@ -255,9 +271,9 @@ First production-ready release of PipeFrame - a modern data manipulation library
 ## Upcoming Releases
 
 ### [0.4.0] - Planned
-- Join operations (left_join, inner_join, full_join, anti_join)
-- Grouped `define` / window functions (lead, lag, cumsum, rank)
-- Time series helpers
+- Lazy pipelines that push filters before joins and drop unused columns
+- Small multiples: `plot(..., facet=...)`
+- `expand()` / `crossing()` grids and `reframe()` for multi-row summaries
 
 ### Later
 - Lazy evaluation and query optimisation over pipelines

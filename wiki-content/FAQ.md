@@ -244,15 +244,22 @@ The tutorials in `examples/` are notebooks. Install the notebook tools with
 
 ### Does PipeFrame work with plotting libraries?
 
-Yes! pandas' `.plot()` is available on PipeFrame DataFrames:
+Yes. The `plot()` verb ends a pipeline with a matplotlib chart and returns the Axes
+(install with `pip install "pipeframe[plot]"`):
 
 ```python
 import matplotlib.pyplot as plt
 
-plot_data = df >> filter('year == 2024') >> group_by('month') >> summarize(total='sum(sales)')
-plot_data.plot(x='month', y='total', kind='line')
+ax = (df
+    >> filter('year == 2024')
+    >> group_by('month')
+    >> summarize(total='sum(sales)')
+    >> plot('month', 'total', kind='bar'))
 plt.show()
 ```
+
+pandas' `.plot()` method, seaborn and plotnine work on PipeFrame DataFrames too
+(`seaborn.lineplot(data=df.to_pandas(), ...)`).
 
 ### Can I use PipeFrame with sklearn?
 

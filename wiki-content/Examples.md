@@ -8,6 +8,7 @@ Real-world examples of using PipeFrame for data analysis.
 - [Sales Analysis](#sales-analysis)
 - [Customer Segmentation](#customer-segmentation)
 - [Time Series Analysis](#time-series-analysis)
+- [Gaps, Charts and Per-Group Models](#gaps-charts-and-per-group-models)
 - [Ranking Within Groups](#ranking-within-groups)
 - [Data Joining](#data-joining)
 
@@ -177,6 +178,47 @@ clean_readings = (readings
         anomaly='abs(temp - mean(temp)) > 3 * std(temp)',
     )
     >> ungroup()
+)
+```
+
+---
+
+## Gaps, Charts and Per-Group Models
+
+Weekly revenue per store, with a 0 for the weeks a store sold nothing, drawn as
+one line per store:
+
+```python
+weekly = (sales
+    >> define(week="floor_date(date, 'week')")
+    >> group_by('store', 'week')
+    >> summarize(revenue='sum(revenue)')
+    >> complete('store', week=full_seq('week'), fill={'revenue': 0})
+)
+
+ax = weekly >> group_by('store') >> plot('week', 'revenue', title='Weekly revenue')
+ax.figure.savefig('weekly.png')
+```
+
+A trend per store: `nest()` gives one row per store with its rows in a
+DataFrame, and a function fits each one:
+
+```python
+import numpy as np
+
+def trend(table):
+    """Revenue change per day, from a straight-line fit."""
+    days = (table['date'] - table['date'].min()).dt.days
+    return np.polyfit(days, table['revenue'], 1)[0]
+
+trends = (sales
+    >> group_by('store')
+    >> nest()
+    >> define(
+        days=lambda d: d['data'].map(len),
+        trend=lambda d: d['data'].map(trend),
+    )
+    >> arrange('-trend')
 )
 ```
 

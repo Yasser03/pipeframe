@@ -65,7 +65,7 @@ Includes: `sqlalchemy`
 pip install pipeframe[plot]
 ```
 
-Includes: `matplotlib`, `seaborn`, `plotnine`
+Includes: `matplotlib` (needed by the `plot()` verb), `seaborn`, `plotnine`
 
 ### All Optional Dependencies
 

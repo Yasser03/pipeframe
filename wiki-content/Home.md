@@ -45,6 +45,8 @@ result = (df
 - 🤝 **Joins** - `left_join`, `inner_join`, `semi_join`, `anti_join`, ... and `bind_rows`
 - 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... within groups
 - 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any()`, `if_all()`
+- 🧩 **Complete & Nest** - `complete()` fills in missing combinations; `nest()` / `unnest()` for per-group models
+- 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')`, one series per group
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s; every pandas method still works
 - 🔒 **Validated Expressions** - String expressions are checked against an allow-list before they run
 - 🎯 **Readable Syntax** - Code that reads like English

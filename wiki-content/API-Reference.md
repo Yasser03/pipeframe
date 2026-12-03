@@ -14,6 +14,7 @@ Complete reference for all PipeFrame functions and classes.
 - [Joining & Combining](#joining--combining)
 - [Sorting & Ordering](#sorting--ordering)
 - [Reshaping](#reshaping)
+- [Charts](#charts)
 - [Utilities](#utilities)
 
 ---
@@ -510,6 +511,70 @@ wide_df = (long_df
         values_from='sales'
     )
 )
+```
+
+### complete() / full_seq()
+
+Add a row for every missing combination of values, e.g. weeks without sales.
+
+```python
+df >> complete(*columns, fill=None, explicit=True, **values)
+```
+
+**Examples:**
+```python
+# Every store in every week seen, with NA where there were no sales
+sales >> complete('store', 'week')
+
+# Every week from the first to the last, gaps filled with 0
+sales >> complete('store', week=full_seq('week'), fill={'revenue': 0})
+
+# Only the product/category pairs that exist, in every size
+stock >> complete(('product', 'category'), size=['S', 'M', 'L'])
+```
+
+`full_seq(step)` takes a number (`1`, `0.5`) or a date unit (`'day'`, `'week'`,
+`'month'`, `'quarter'`, `'year'`, `'hour'`, or a pandas frequency such as `'7D'`).
+
+### nest() / unnest()
+
+One row per group with a column of DataFrames, and back. `unnest()` also expands
+list columns into one row per element.
+
+```python
+per_store = sales >> group_by('store') >> nest()        # store | data
+per_store >> define(days=lambda d: d['data'].map(len))
+per_store >> unnest('data')
+orders >> unnest('items', keep_empty=True)               # keep orders without items
+```
+
+---
+
+## Charts
+
+### plot()
+
+End a pipeline with a matplotlib chart; returns the Axes. Needs `pip install "pipeframe[plot]"`.
+
+```python
+df >> plot(x=None, y=None, kind='line', color=None, title=None, ax=None, **kwargs)
+```
+
+`kind` is `'line'`, `'scatter'`, `'bar'`, `'barh'`, `'area'`, `'hist'` or `'box'`.
+
+**Examples:**
+```python
+# One line per store, drawn in date order
+sales >> group_by('store') >> plot('date', 'revenue')
+
+# Expressions work as in define()
+sales >> plot('date', "rolling_mean(revenue, '7D', on=date)", color='store')
+
+# Bars of a summary
+sales >> group_by('store') >> summarize(total='sum(revenue)') >> plot('store', 'total', kind='bar')
+
+# Distributions
+employees >> plot(y='salary', kind='box', color='dept')
 ```
 
 ---

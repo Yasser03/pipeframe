@@ -48,6 +48,8 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... per group in `define` and `filter`
 - 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any(...)`, `if_all(...)`
 - ⏱️ **Time Series** - rolling windows over time (`'7D'`), `floor_date()` buckets, `lag`, `pct_change`, `fill`
+- 🧩 **Complete & Nest** - `complete()` adds the missing combinations (weeks without sales); `nest()` / `unnest()` for per-group models and list columns
+- 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')` ends a pipeline with a matplotlib chart, one series per group
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
 - 🧪 **Tested on pandas 2.0 - 3.x** - and numpy 1.23 - 2.x, Python 3.10 - 3.14
@@ -250,6 +252,51 @@ A time window (`'7D'`, `'12h'`, ...) needs `on=`, the dates. Rows are taken in
 date order within each group, whatever the order of the frame, and gaps in the
 dates are respected. `floor_date(x, unit)` gives the start of the year, quarter,
 month, week (Monday), day, hour or minute, or of any pandas frequency such as `'15min'`.
+
+### Missing combinations: `complete()`
+
+```python
+weekly = (sales
+    >> define(week="floor_date(date, 'week')")
+    >> group_by('store', 'week')
+    >> summarize(revenue='sum(revenue)')
+    >> complete('store', week=full_seq('week'), fill={'revenue': 0}))   # weeks without sales -> 0
+```
+
+Every combination of the values of the named columns gets a row; a tuple such as
+`('city', 'country')` only uses combinations that already exist. `full_seq(step)`
+fills the gaps between the smallest and largest value (`1`, `'day'`, `'week'`,
+`'month'`, `'7D'`, ...). `fill=` replaces the `NA`s, and integer columns stay
+integers. On grouped data each group is completed on its own.
+
+### Nested data: `nest()` / `unnest()`
+
+```python
+per_store = sales >> group_by('store') >> nest()          # one row per store, a column of DataFrames
+#   store                  data
+# 0     a  <DataFrame [20 x 2]>
+
+per_store >> define(days=lambda d: d['data'].map(len))     # work on each store's rows
+per_store >> unnest('data')                                # and back
+
+orders >> unnest('items')                                  # a column of lists: one row per item
+```
+
+### Charts: `plot()`
+
+```python
+sales >> group_by('store') >> plot('date', 'revenue')                     # one line per store
+sales >> plot('date', "rolling_mean(revenue, '7D', on=date)", color='store')
+sales >> group_by('store') >> summarize(total='sum(revenue)') >> plot('store', 'total', kind='bar')
+employees >> plot(y='salary', kind='box', color='dept')
+```
+
+`plot()` ends a pipeline and returns the matplotlib `Axes`, so the chart can be
+refined further. `kind` is `'line'`, `'scatter'`, `'bar'`, `'barh'`, `'area'`,
+`'hist'` or `'box'`; `y` may be an expression or a list of columns. Lines are drawn
+in `x` order, dates get compact labels, a legend appears when there are two or more
+series, and styling follows your matplotlib settings. Extra keywords go to
+matplotlib (`alpha=0.5`, `bins=20`, `ax=axes[1]`). Needs `pip install "pipeframe[plot]"`.
 
 ### pandas-style expressions
 
@@ -695,14 +742,15 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ `across()`, `if_any()`, `if_all()` and type-based selectors (`of_type`, `everything`, `-selector`)
 - ✅ Time-based windows (`rolling_mean(x, '7D', on=date)`) and `floor_date()` time buckets
 - ✅ `slice_max` / `slice_min`
+- ✅ `complete()` / `full_seq()`, `nest()` / `unnest()` and the `plot()` verb
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] `complete()` to add missing combinations, e.g. weeks without sales
 - [ ] Lazy pipelines that push filters before joins and drop unused columns
-- [ ] `nest()` / `unnest()` for per-group models and lists
-- [ ] Enhanced plotting integration
+- [ ] Small multiples: `plot(..., facet='region')`
+- [ ] `expand()` / `crossing()` to build grids of values without the data rows
+- [ ] `reframe()`: summaries that return several rows per group (quantiles, top-n lists)
 
 ### Future (v1.0.0)
 - [ ] Lazy evaluation engine

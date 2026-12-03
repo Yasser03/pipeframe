@@ -42,6 +42,8 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [sample()](#sample)
    - [slice_max() and slice_min()](#slice_max-and-slice_min)
    - [drop_na(), fill_na() and fill()](#drop_na-fill_na-and-fill)
+   - [complete() and full_seq()](#complete-and-full_seq)
+   - [nest() and unnest()](#nest-and-unnest)
 7. [Reshape Operations](#reshape-operations)
    - [pivot_longer()](#pivot_longer)
    - [pivot_wider()](#pivot_wider)
@@ -54,8 +56,10 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 9. [Column Selection Helpers](#column-selection-helpers)
    - [across()](#across)
    - [if_any() and if_all()](#if_any-and-if_all)
-10. [I/O Operations](#io-operations)
-11. [Utility Functions](#utility-functions)
+10. [Charts](#charts)
+    - [plot()](#plot)
+11. [I/O Operations](#io-operations)
+12. [Utility Functions](#utility-functions)
 
 ---
 
@@ -1031,6 +1035,75 @@ df >> fill_na(0)
 readings >> arrange('time') >> group_by('sensor') >> fill('temp')
 ```
 
+### complete() and full_seq()
+
+```python
+complete(*columns, fill=None, explicit=True, **values) -> Verb
+full_seq(step) -> FullSeq
+```
+
+Adds a row for every combination of values that is missing, like tidyr's
+`complete()`. The added rows have `NA` in the other columns.
+
+- A column name combines all of its values (all categories of a categorical column).
+- A tuple of names, `('city', 'country')`, only combines the pairs that already exist.
+- `column=values` uses other values: a list, an array, a `pandas.date_range`, or
+  `full_seq(step)`, every value from the smallest to the largest. Rows whose values
+  are not among them are kept, at the end.
+- `fill={'revenue': 0}` replaces the `NA`s. Integer and boolean columns get their
+  type back once nothing is missing. `explicit=False` fills only the rows that
+  `complete()` added and leaves the `NA`s that were already in the data.
+- Rows come out sorted by the completed columns, with a fresh index. On grouped data
+  each group is completed on its own (with its own `full_seq` range) and the
+  result stays grouped.
+
+`full_seq(step)` takes a number for numeric columns, and a unit (`'second'`,
+`'minute'`, `'hour'`, `'day'`, `'week'`, `'month'`, `'quarter'`, `'year'`) or a pandas
+frequency (`'7D'`, `'MS'`, `'15min'`) for dates and durations. `'month'`, `'quarter'`
+and `'year'` step from the first day of the period, `'week'` from the earliest date
+in steps of 7 days. Every value must already be on that grid: round dates with
+`floor_date()` first, or `complete()` raises an error naming the column.
+
+```python
+sales >> complete('store', 'week')                                  # stores x weeks seen
+sales >> complete('store', week=full_seq('week'), fill={'revenue': 0})
+stock >> complete(('product', 'category'), size=['S', 'M', 'L'])
+scores >> group_by('student') >> complete(year=full_seq(1))         # each student's own years
+```
+
+### nest() and unnest()
+
+```python
+nest(*columns, name='data') -> Verb
+unnest(*columns, keep_empty=False) -> Verb
+```
+
+`nest()` folds the rows into one row per group, with a column (`name`) that holds
+each group's rows as a PipeFrame `DataFrame`:
+
+- on grouped data, every column but the grouping columns is nested;
+- on ungrouped data, the named `columns` (names, ranges or selection helpers) are
+  nested and the remaining columns form the groups.
+
+Nested tables print as `<DataFrame [rows x columns]>`. Each one can be piped
+(`cell >> summarize(...)`) or passed to a model.
+
+`unnest()` turns a column back into rows:
+
+- a column of DataFrames is replaced by their columns, in its place, and the other
+  columns are repeated for each of their rows;
+- a column of lists (or tuples, arrays) gets one row per element. Several list
+  columns expand side by side, so their lists must have the same lengths;
+- rows with an empty or missing list or table are dropped, unless `keep_empty=True`.
+
+```python
+per_store = sales >> group_by('store') >> nest()
+per_store >> define(days=lambda d: d['data'].map(len))
+per_store >> unnest('data')
+orders >> unnest('items')                         # one row per item
+orders >> unnest('items', 'quantities')
+```
+
 ---
 
 ## Reshape Operations
@@ -1390,6 +1463,46 @@ df >> filter(if_any(starts_with('score_'), '_ > 90'))
 df >> filter(if_all(['q1', 'q2', 'q3', 'q4'], '_ > 0'))
 df >> filter(if_any(everything(), '_.isna()'))          # rows with a missing value
 df >> define(flag=if_else(if_any(starts_with('test_'), '_ == "fail"'), 'check', 'ok'))
+```
+
+---
+
+## Charts
+
+### plot()
+
+```python
+plot(x=None, y=None, *, kind='line', color=None, title=None, ax=None, **kwargs) -> Verb
+```
+
+Ends a pipeline with a matplotlib chart and returns the `Axes`. Needs matplotlib:
+`pip install "pipeframe[plot]"`.
+
+| Argument | Meaning |
+|----------|---------|
+| `x` | Column for the horizontal axis (the index if omitted). The categories for bars; for `'hist'` and `'box'`, the column to show when `y` is not given. |
+| `y` | A column, an expression (`'revenue / 1000'`, `'revenue - mean(revenue)'`) or a list of them. Defaults to every other numeric column. |
+| `kind` | `'line'`, `'scatter'`, `'bar'`, `'barh'`, `'area'`, `'hist'` or `'box'`. |
+| `color` | Column(s) that split the rows into series, one colour and legend entry each. On grouped data the groups are the series. |
+| `title`, `ax` | Chart title; an existing Axes to draw on. |
+| `**kwargs` | Passed to the matplotlib call: `alpha=0.5`, `marker='o'`, `bins=20`, `linewidth=2`, ... |
+
+- Expressions are evaluated like in `define()`, per group on grouped data, and may
+  use `@variables`.
+- Lines and areas are drawn in `x` order. Dates on the `x` axis get compact labels.
+- Bars of the same category and series are summed. Several series are drawn side by
+  side. Horizontal bars list the first category at the top.
+- A legend appears when there are two or more series. With more series than colours
+  in the matplotlib colour cycle, a warning suggests filtering or splitting the chart.
+- Colours, fonts and sizes come from your matplotlib style (`plt.style.use(...)`).
+
+```python
+sales >> group_by('store') >> plot('date', 'revenue')
+sales >> plot('date', "rolling_mean(revenue, '7D', on=date)", color='store')
+sales >> group_by('store') >> summarize(total='sum(revenue)') >> plot('store', 'total', kind='bar')
+employees >> plot(y='salary', kind='hist', color='dept', bins=20, alpha=0.6)
+ax = sales >> plot('date', 'revenue', kind='scatter')
+ax.set_ylim(0, None)
 ```
 
 ---
