@@ -1,11 +1,13 @@
 """
 Functions available inside string expressions.
 
-Three families, all usable in ``define``, ``filter``, ``if_else``,
+Four families, all usable in ``define``, ``filter``, ``if_else``,
 ``case_when`` and inside the arguments of ``summarize`` aggregations:
 
 * **Math** - the functions :func:`pandas.eval` understands (``abs``, ``sqrt``,
   ``log``, ``exp``, ``floor``, ...), applied element-wise.
+* **Element-wise helpers** - ``round(x, digits)`` and ``floor_date(x, unit)``
+  (the start of the month, week, ... a date falls in).
 * **Aggregates** - ``mean(x)``, ``sum(x)``, ``n()``, ``n_distinct(x)``,
   ``quantile(x, 0.9)``, ... return one value per group (or for the whole
   frame) that is broadcast to every row, so ``'x - mean(x)'`` centres ``x``
@@ -37,6 +39,57 @@ MATH_FUNCTIONS: dict[str, Callable[..., Any]] = {
         "floor", "ceil", "arctan2",
     )
 }  # fmt: skip
+
+
+def _round(x: Any, digits: int = 0) -> Any:
+    """``round(x, digits)``: round numbers (element-wise)."""
+    return np.round(x, digits)
+
+
+# Calendar units, and the pandas frequencies they stand for.
+_DATE_UNITS = {
+    "year": "Y",
+    "quarter": "Q",
+    "month": "M",
+    "week": "W",
+    "day": "D",
+    "hour": "h",
+    "minute": "min",
+    "second": "s",
+}
+_CALENDAR = ("Y", "A", "Q", "M", "W")  # periods of varying length: use to_period
+
+
+def floor_date(x: Any, unit: str = "day") -> Any:
+    """
+    ``floor_date(x, unit)``: the start of the period each date falls in.
+
+    ``unit`` is ``"year"``, ``"quarter"``, ``"month"``, ``"week"`` (weeks start
+    on Monday), ``"day"``, ``"hour"``, ``"minute"`` or ``"second"``, or a pandas
+    frequency such as ``"15min"`` or ``"W-SUN"``.
+    """
+    if not isinstance(unit, str):
+        raise PipeFrameValueError(f"floor_date() needs a unit such as 'month', got {unit!r}")
+    freq = _DATE_UNITS.get(unit, unit)
+    if not isinstance(x, pd.Series | pd.Index | np.ndarray | list):
+        timestamp = pd.Timestamp(x)
+        if freq.upper().startswith(_CALENDAR):
+            start = pd.Period(timestamp.tz_localize(None), freq=freq).start_time
+            return start.tz_localize(timestamp.tz, nonexistent="shift_forward")
+        return timestamp.floor(freq, ambiguous="NaT", nonexistent="shift_forward")
+    values = pd.to_datetime(pd.Series(x) if not isinstance(x, pd.Series) else x)
+    if not freq.upper().startswith(_CALENDAR):
+        return values.dt.floor(freq, ambiguous="NaT", nonexistent="shift_forward")
+    tz = values.dt.tz
+    naive = values.dt.tz_localize(None) if tz is not None else values
+    start = naive.dt.to_period(freq).dt.start_time
+    if tz is None:
+        return start
+    return start.dt.tz_localize(tz, nonexistent="shift_forward", ambiguous="NaT")
+
+
+# Element-wise helpers that are neither numpy math nor aggregates.
+ELEMENTWISE: dict[str, Callable[..., Any]] = {"round": _round, "floor_date": floor_date}
 
 # Aggregations, with the pandas method that implements them.
 AGGREGATES: dict[str, str] = {
@@ -90,7 +143,9 @@ WINDOW_FUNCTIONS = frozenset(
     }
 )
 
-FUNCTION_NAMES = frozenset(MATH_FUNCTIONS) | frozenset(AGGREGATES) | WINDOW_FUNCTIONS
+FUNCTION_NAMES = (
+    frozenset(MATH_FUNCTIONS) | frozenset(ELEMENTWISE) | frozenset(AGGREGATES) | WINDOW_FUNCTIONS
+)
 
 _MISSING: Any = object()
 
@@ -313,34 +368,84 @@ class _Window:
     # -- rolling windows -------------------------------------------------------
 
     def _rolling(
-        self, how: str, x: Any, window: int, min_periods: int | None = None, center: bool = False
+        self,
+        how: str,
+        x: Any,
+        window: Any,
+        min_periods: int | None = None,
+        center: bool = False,
+        on: Any = None,
     ) -> pd.Series:
         series = self.ctx.as_series(x)
+        if on is not None:
+            return self._rolling_on(how, series, window, min_periods, center, on)
+        if not isinstance(window, int | np.integer) or isinstance(window, bool):
+            raise PipeFrameValueError(
+                f"rolling_{how}(): the window {window!r} is not a number of rows; a time "
+                f"window needs the dates, e.g. rolling_{how}(x, '7D', on=date)"
+            )
         options = {"window": window, "min_periods": min_periods, "center": center}
         if self.ctx.keys is None:
             return getattr(series.rolling(**options), how)()
         result = getattr(self.ctx.group(series).rolling(**options), how)()
         return self.ctx.finish(result.droplevel(0).reindex(series.index))
 
-    def rolling_mean(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def _rolling_on(
+        self,
+        how: str,
+        series: pd.Series,
+        window: Any,
+        min_periods: int | None,
+        center: bool,
+        on: Any,
+    ) -> pd.Series:
+        """Rolling window over time: rows are taken in date order, within each group."""
+        if isinstance(on, str) and on in self.ctx.frame.columns:
+            on = self.ctx.frame[on]
+        times = pd.to_datetime(self.ctx.as_series(on))
+        if times.isna().any():
+            raise PipeFrameValueError(f"rolling_{how}(on=...): some dates are missing")
+        try:
+            values = series.to_numpy(dtype=float, na_value=np.nan)
+        except (TypeError, ValueError) as exc:
+            raise PipeFrameValueError(f"rolling_{how}() needs numbers: {exc}") from exc
+        keys = np.zeros(len(series)) if self.ctx.keys is None else self.ctx.keys.to_numpy(float)
+        # Rows sorted by group, then date (stably); rows without a group go last.
+        order = np.lexsort((times.to_numpy(), keys))
+        inside = ~np.isnan(keys[order])
+        frame = pd.DataFrame(
+            {"value": values[order], "time": times.to_numpy()[order], "key": keys[order]}
+        )[inside]
+        rolling = frame.groupby("key", sort=True).rolling(
+            window, on="time", min_periods=min_periods, center=center
+        )
+        # groupby().rolling() returns the groups in key order, each in row order,
+        # which is exactly the order of ``frame``.
+        ordered = np.full(len(series), np.nan)
+        ordered[inside] = getattr(rolling["value"], how)().to_numpy()
+        result = np.empty(len(series))
+        result[order] = ordered
+        return self.ctx.finish(pd.Series(result, index=series.index))
+
+    def rolling_mean(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("mean", x, window, **options)
 
-    def rolling_sum(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def rolling_sum(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("sum", x, window, **options)
 
-    def rolling_min(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def rolling_min(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("min", x, window, **options)
 
-    def rolling_max(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def rolling_max(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("max", x, window, **options)
 
-    def rolling_median(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def rolling_median(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("median", x, window, **options)
 
-    def rolling_std(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def rolling_std(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("std", x, window, **options)
 
-    def rolling_var(self, x: Any, window: int, **options: Any) -> pd.Series:
+    def rolling_var(self, x: Any, window: Any, **options: Any) -> pd.Series:
         return self._rolling("var", x, window, **options)
 
     # -- missing values ----------------------------------------------------------
@@ -363,6 +468,8 @@ def build(ctx: EvaluationContext, names: Iterable[str]) -> dict[str, Callable[..
     for name in names:
         if name in MATH_FUNCTIONS:
             functions[name] = MATH_FUNCTIONS[name]
+        elif name in ELEMENTWISE:
+            functions[name] = ELEMENTWISE[name]
         elif name in AGGREGATES:
             functions[name] = _aggregate(ctx, name)
         elif name in WINDOW_FUNCTIONS:

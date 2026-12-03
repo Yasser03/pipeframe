@@ -75,10 +75,22 @@ from .utils.helpers import (
     profile_pipeline,
 )
 
+# Core verbs
+from .verbs.columns import (
+    across,
+    contains,
+    ends_with,
+    everything,
+    if_all,
+    if_any,
+    matches,
+    of_type,
+    one_of,
+    starts_with,
+)
+
 # GroupBy
 from .verbs.groupby import GroupBy
-
-# Core verbs
 from .verbs.join import (
     anti_join,
     bind_cols,
@@ -93,27 +105,22 @@ from .verbs.join import (
 from .verbs.manipulate import (
     arrange,
     case_when,
-    contains,
     define,
     desc,
     describe,
     distinct,
-    ends_with,
     filter,
     filter_rows,
     group_by,
     head,
     if_else,
     info,
-    matches,
     mutate,
-    one_of,
     order_by,
     rename,
     select,
     shape,
     slice_rows,
-    starts_with,
     summarise,
     summarize,
     tail,
@@ -145,6 +152,8 @@ from .verbs.tidy import (
     pull,
     replace_na,
     sample,
+    slice_max,
+    slice_min,
 )
 
 # Export public interface
@@ -187,6 +196,8 @@ __all__ = [
     "pull",
     "replace_na",
     "sample",
+    "slice_max",
+    "slice_min",
     "anti_join",
     "bind_cols",
     "bind_rows",
@@ -206,6 +217,11 @@ __all__ = [
     "contains",
     "matches",
     "one_of",
+    "everything",
+    "of_type",
+    "across",
+    "if_any",
+    "if_all",
     "desc",
     # GroupBy
     "GroupBy",

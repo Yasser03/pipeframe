@@ -379,6 +379,53 @@ def _preprocess(expr: str) -> tuple[str, list[str], list[str]]:
     return "".join(out), variables, columns
 
 
+# A standalone ``_``: not part of a longer name, an attribute (``x._``), a
+# variable (``@_``) or a number (``1_000``).
+_PLACEHOLDER = re.compile(r"(?<![\w.@])_(?![\w])")
+_QUOTE = re.compile(r"['\"`]")
+
+
+def fill_placeholder(template: str, column: Any) -> str:
+    """
+    Replace the placeholder ``_`` in ``template`` with a reference to ``column``.
+
+    Used by :func:`~pipeframe.across`: ``'round(_, 2)'`` with column
+    ``'unit price'`` becomes ``'round(`unit price`, 2)'``. String literals and
+    backtick-quoted names are left alone.
+    """
+    if not isinstance(column, str):
+        raise PipeFrameExpressionError(
+            template, f"across() needs string column names, got {column!r}"
+        )
+    if "`" in column:
+        raise PipeFrameExpressionError(
+            template, f"column name {column!r} contains a backtick and cannot be referenced"
+        )
+    reference = f"`{column}`"
+    out: list[str] = []
+    i, n = 0, len(template)
+    while i < n:
+        ch = template[i]
+        if ch in "'\"":
+            quote = template[i : i + 3] if template[i : i + 3] in ('"""', "'''") else ch
+            end = i + len(quote)
+            while end < n and template[end : end + len(quote)] != quote:
+                end += 2 if template[end] == "\\" else 1
+            end = min(end + len(quote), n)
+        elif ch == "`":
+            close = template.find("`", i + 1)
+            end = n if close == -1 else close + 1
+        else:
+            match = _QUOTE.search(template, i)
+            end = match.start() if match else n
+            out.append(_PLACEHOLDER.sub(lambda _: reference, template[i:end]))
+            i = end
+            continue
+        out.append(template[i:end])
+        i = end
+    return "".join(out)
+
+
 def _pandas_precedence(source: str) -> str:
     """
     Give ``&`` and ``|`` the precedence they have in pandas expressions.

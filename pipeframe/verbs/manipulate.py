@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import ast
 import copy
-import re
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,6 +50,16 @@ from ..exceptions import (
     PipeFrameValueError,
 )
 from ._common import _check_columns, _frame, _unwrap
+from .columns import (  # the selection helpers used to live here; keep them importable
+    Across,
+    Excluded,
+    Selector,
+    contains,  # noqa: F401
+    ends_with,  # noqa: F401
+    matches,  # noqa: F401
+    one_of,  # noqa: F401
+    starts_with,  # noqa: F401
+)
 from .groupby import GroupBy
 
 Scope = Mapping[str, Any]
@@ -74,13 +83,36 @@ def _each_group(
     return result.set_axis(data.index)
 
 
-def _define_impl(df: Any, scope: Scope | None = None, /, **kwargs: Any) -> Any:
+def _column_specs(
+    items: tuple[Any, ...], kwargs: Mapping[str, Any], data: pd.DataFrame, exclude: Any, verb: str
+) -> list[tuple[Hashable, Any]]:
+    """``across()`` items expanded against ``data``, followed by the keyword arguments."""
+    _check_items(items, verb)
+    specs = [spec for item in items for spec in item.expand(data, exclude)]
+    specs.extend(kwargs.items())
+    return specs
+
+
+def _check_items(items: tuple[Any, ...], verb: str) -> None:
+    for item in items:
+        if not isinstance(item, Across) or item.mode != "across":
+            raise PipeFrameTypeError(
+                f"{verb}() takes name=expression pairs; positional arguments must be "
+                f"across(...), got {type(item).__name__}"
+            )
+
+
+def _templates(items: tuple[Any, ...]) -> tuple[str, ...]:
+    return tuple(template for item in items for template in item.templates)
+
+
+def _define_impl(df: Any, scope: Scope | None = None, /, *items: Any, **kwargs: Any) -> Any:
     """Create or modify columns. Use :func:`define` in pipelines."""
     if isinstance(df, GroupBy):
-        return _define_grouped(df, scope, kwargs)
+        return _define_grouped(df, scope, items, kwargs)
     result = _frame(df, "define").copy()
 
-    for col_name, expr in kwargs.items():
+    for col_name, expr in _column_specs(items, kwargs, result, (), "define"):
         if isinstance(expr, str):
             value = evaluate(result, expr, scope)
         elif callable(expr):
@@ -99,11 +131,14 @@ def _define_impl(df: Any, scope: Scope | None = None, /, **kwargs: Any) -> Any:
     return DataFrame(result)
 
 
-def _define_grouped(grouped: GroupBy, scope: Scope | None, kwargs: dict[str, Any]) -> GroupBy:
+def _define_grouped(
+    grouped: GroupBy, scope: Scope | None, items: tuple[Any, ...], kwargs: dict[str, Any]
+) -> GroupBy:
     """``define`` within groups: aggregates and window functions see one group at a time."""
     data, codes = _grouping(grouped)
     result = data.copy()
-    for col_name, expr in kwargs.items():
+    specs = _column_specs(items, kwargs, result, grouped.group_columns, "define")
+    for col_name, expr in specs:
         if isinstance(expr, str):
             value = evaluate(result, expr, scope, groups=codes)
         elif isinstance(expr, Verb) and expr._grouped is not None:
@@ -116,12 +151,15 @@ def _define_grouped(grouped: GroupBy, scope: Scope | None, kwargs: dict[str, Any
     return grouped._with_data(DataFrame(result))
 
 
-def define(**kwargs: Any) -> Verb:
+def define(*across_items: Across, **kwargs: Any) -> Verb:
     """
     Create or modify columns.
 
     Parameters
     ----------
+    *across_items : across(...)
+        The same expression applied to several columns (see :func:`across`).
+        They are evaluated before the keyword arguments.
     **kwargs
         ``new_column=value`` pairs. A value can be a string expression, a
         callable receiving the DataFrame, or a constant / array-like.
@@ -155,6 +193,7 @@ def define(**kwargs: Any) -> Verb:
     >>> df >> define(log_x="np.log(x)")
     >>> df >> define(category=if_else("value > 0", "positive", "negative"))
     >>> df >> define(size='"big" if value > 100 else "small"')
+    >>> df >> define(across(["price", "tax"], "round(_, 2)"))
     >>> (
     ...     df
     ...     >> group_by("store")
@@ -165,12 +204,22 @@ def define(**kwargs: Any) -> Verb:
     ...     )
     ... )
     """
-    scope = capture_scope(*kwargs.values())
-    return Verb(lambda df: _define_impl(df, scope, **kwargs), "define", (), kwargs)
+    _check_items(across_items, "define")
+    scope = capture_scope(*kwargs.values(), _templates(across_items))
+    return Verb(
+        lambda df: _define_impl(df, scope, *across_items, **kwargs), "define", across_items, kwargs
+    )
 
 
 # Alias
 mutate = define
+
+
+def _is_rule(item: Any, data: pd.DataFrame) -> bool:
+    """Whether a list item is a selector or a range rather than a plain column name."""
+    if isinstance(item, str):
+        return ":" in item and item not in data.columns
+    return isinstance(item, Selector | list | tuple) or callable(item)
 
 
 def _select_impl(df: Any, *args: Any) -> Any:
@@ -191,7 +240,11 @@ def _select_impl(df: Any, *args: Any) -> Any:
                 _check_columns(data, [start, end])
                 return all_cols[all_cols.index(start) : all_cols.index(end) + 1]
             raise PipeFrameColumnError(selector, all_cols)
+        if isinstance(selector, Selector):
+            return selector.columns(data)
         if isinstance(selector, list | tuple):
+            if any(_is_rule(item, data) for item in selector):
+                return [col for item in selector for col in resolve(item)]
             _check_columns(data, list(selector))
             return list(selector)
         if callable(selector):
@@ -205,6 +258,8 @@ def _select_impl(df: Any, *args: Any) -> Any:
     for arg in args:
         if isinstance(arg, str) and arg.startswith("-") and arg not in data.columns:
             exclude.update(resolve(arg[1:]))
+        elif isinstance(arg, Excluded):
+            exclude.update(arg.selector.columns(data))
         else:
             include.extend(resolve(arg))
 
@@ -223,9 +278,10 @@ def select(*args: Any) -> Verb:
 
     Parameters
     ----------
-    *args : str, list, or callable
+    *args : str, list, or selector
         Column names, ``'first:last'`` ranges, selection helpers such as
-        :func:`starts_with`, or ``'-name'`` to drop a column.
+        :func:`starts_with` or :func:`of_type`, or ``'-name'`` /
+        ``-starts_with('tmp')`` to leave columns out.
 
     Examples
     --------
@@ -233,6 +289,7 @@ def select(*args: Any) -> Verb:
     >>> df >> select("col1:col5")  # range
     >>> df >> select(starts_with("date"))
     >>> df >> select("-password")  # everything except password
+    >>> df >> select(of_type("number"), -starts_with("tmp_"))
     """
     return Verb(lambda df: _select_impl(df, *args), "select", args)
 
@@ -266,7 +323,7 @@ def filter_rows(df: DataFrame | pd.DataFrame, *conditions: str | Callable[..., A
     --------
     >>> filter_rows(df, "age > 30")
     """
-    return _filter_impl(df, capture_scope(*conditions), conditions)
+    return _filter_impl(df, capture_scope(*_condition_sources(conditions)), conditions)
 
 
 def filter(*conditions: str | Callable[..., Any]) -> Verb:
@@ -293,14 +350,14 @@ def filter(*conditions: str | Callable[..., Any]) -> Verb:
     >>> min_age = 30
     >>> df >> filter("age > @min_age")
     """
-    scope = capture_scope(*conditions)
+    scope = capture_scope(*_condition_sources(conditions))
     return Verb(lambda df: _filter_impl(df, scope, conditions), "filter", conditions)
 
 
 #: Alias of :func:`filter` (reads well for SQL users).
 def where(*conditions: str | Callable[..., Any]) -> Verb:
     """Alias of :func:`filter`."""
-    scope = capture_scope(*conditions)
+    scope = capture_scope(*_condition_sources(conditions))
     return Verb(lambda df: _filter_impl(df, scope, conditions), "where", conditions)
 
 
@@ -566,7 +623,7 @@ class _SummaryPlan:
     frame: pd.DataFrame
     groups: np.ndarray | None = None
     aggregations: dict[str, _Aggregation] = field(default_factory=dict)
-    outputs: list[tuple[str, str, Any]] = field(default_factory=list)
+    outputs: list[tuple[Hashable, str, Any]] = field(default_factory=list)
     temp_columns: int = 0
 
     def add_temp_column(self, values: Any) -> str:
@@ -639,7 +696,7 @@ def _plan_aggregation(
     return name
 
 
-def _plan_output(name: str, spec: Any, plan: _SummaryPlan, scope: Scope) -> None:
+def _plan_output(name: Hashable, spec: Any, plan: _SummaryPlan, scope: Scope) -> None:
     if callable(spec):
         plan.outputs.append((name, "callable", spec))
         return
@@ -676,7 +733,9 @@ def _group_key(key: Any, n_keys: int) -> Any:
     return key[0] if n_keys == 1 and isinstance(key, tuple) else key
 
 
-def _summarize_impl(grouped_df: Any, scope: Scope | None = None, /, **kwargs: Any) -> DataFrame:
+def _summarize_impl(
+    grouped_df: Any, scope: Scope | None = None, /, *items: Any, **kwargs: Any
+) -> DataFrame:
     """
     Reduce each group (or the whole frame) to one row.
 
@@ -697,7 +756,7 @@ def _summarize_impl(grouped_df: Any, scope: Scope | None = None, /, **kwargs: An
 
     groups = None if by is None else group_codes(source.groupby(by, **options))
     plan = _SummaryPlan(source, groups)
-    for name, spec in kwargs.items():
+    for name, spec in _column_specs(items, kwargs, source, by or (), "summarize"):
         _plan_output(name, spec, plan, scope)
 
     # 1. Compute every aggregation once.
@@ -742,12 +801,15 @@ def _summarize_impl(grouped_df: Any, scope: Scope | None = None, /, **kwargs: An
     return DataFrame(result.reset_index())
 
 
-def summarize(**kwargs: Any) -> Verb:
+def summarize(*across_items: Across, **kwargs: Any) -> Verb:
     """
     Reduce groups (or the whole DataFrame) to summary rows.
 
     Parameters
     ----------
+    *across_items : across(...)
+        The same aggregation applied to several columns, e.g.
+        ``across(of_type("number"), "mean(_)")`` (see :func:`across`).
     **kwargs
         ``name='expression'`` pairs. Expressions combine aggregation functions
         - ``n()``/``count()`` (rows), ``count(x)`` (non-null values), ``sum``,
@@ -769,9 +831,16 @@ def summarize(**kwargs: Any) -> Verb:
     ...     )
     ... )
     >>> df >> summarize(total="sum(x)")  # whole DataFrame
+    >>> df >> group_by("dept") >> summarize(across(["salary", "age"], "mean(_)"))
     """
-    scope = capture_scope(*kwargs.values())
-    return Verb(lambda data: _summarize_impl(data, scope, **kwargs), "summarize", (), kwargs)
+    _check_items(across_items, "summarize")
+    scope = capture_scope(*kwargs.values(), _templates(across_items))
+    return Verb(
+        lambda data: _summarize_impl(data, scope, *across_items, **kwargs),
+        "summarize",
+        across_items,
+        kwargs,
+    )
 
 
 # Alias (dplyr spelling)
@@ -799,10 +868,24 @@ def ungroup(df: Any) -> DataFrame:
 # =============================================================================
 
 
+def _condition_sources(conditions: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The strings in ``conditions`` (including those inside if_any / if_all)."""
+    return tuple(
+        condition.templates if isinstance(condition, Across) else condition
+        for condition in conditions
+    )
+
+
 def _condition_mask(
     data: pd.DataFrame, condition: Any, scope: Scope, groups: np.ndarray | None = None
 ) -> np.ndarray:
     """Boolean array for a string or callable condition (per group when ``groups``)."""
+    if isinstance(condition, Across):
+        if condition.mode == "across":
+            raise PipeFrameTypeError(
+                "across() makes columns; use if_any() or if_all() for conditions"
+            )
+        condition = condition.condition(data)
     if isinstance(condition, str):
         return row_mask(data, condition, scope, groups)
     if callable(condition):
@@ -827,7 +910,7 @@ def if_else(condition: str | Callable[..., Any], true_value: Any, false_value: A
     --------
     >>> df >> define(status=if_else("value > 0", "positive", "negative"))
     """
-    scope = capture_scope(condition)
+    scope = capture_scope(*_condition_sources((condition,)))
 
     def compute(data: pd.DataFrame, groups: np.ndarray | None = None) -> pd.Series:
         mask = _condition_mask(data, condition, scope, groups)
@@ -865,7 +948,7 @@ def case_when(*conditions: tuple[str | Callable[..., Any], Any], default: Any = 
             raise PipeFrameTypeError(
                 f"case_when() takes (condition, value) pairs, got {type(pair).__name__}"
             )
-    scope = capture_scope(*(condition for condition, _ in conditions))
+    scope = capture_scope(*_condition_sources(tuple(condition for condition, _ in conditions)))
 
     def compute(data: pd.DataFrame, groups: np.ndarray | None = None) -> pd.Series:
         masks = [_condition_mask(data, condition, scope, groups) for condition, _ in conditions]
@@ -885,33 +968,6 @@ def case_when(*conditions: tuple[str | Callable[..., Any], Any], default: Any = 
 # =============================================================================
 # Selection Helpers
 # =============================================================================
-
-
-def starts_with(prefix: str) -> Callable[[Any], bool]:
-    """Select columns that start with a prefix."""
-    return lambda col: str(col).startswith(prefix)
-
-
-def ends_with(suffix: str) -> Callable[[Any], bool]:
-    """Select columns that end with a suffix."""
-    return lambda col: str(col).endswith(suffix)
-
-
-def contains(substring: str) -> Callable[[Any], bool]:
-    """Select columns that contain a substring."""
-    return lambda col: substring in str(col)
-
-
-def matches(pattern: str) -> Callable[[Any], bool]:
-    """Select columns that match a regex pattern."""
-    compiled = re.compile(pattern)
-    return lambda col: compiled.match(str(col)) is not None
-
-
-def one_of(*cols: str) -> Callable[[Any], bool]:
-    """Select columns that are in the list."""
-    cols_set = set(cols)
-    return lambda col: col in cols_set
 
 
 def desc(col: str) -> tuple[str, str]:

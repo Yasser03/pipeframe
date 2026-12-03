@@ -8,6 +8,18 @@ This module provides all the data manipulation verbs including:
 - Reshape operations
 """
 
+from .columns import (
+    across,
+    contains,
+    ends_with,
+    everything,
+    if_all,
+    if_any,
+    matches,
+    of_type,
+    one_of,
+    starts_with,
+)
 from .groupby import GroupBy
 from .join import (
     anti_join,
@@ -23,27 +35,22 @@ from .join import (
 from .manipulate import (
     arrange,
     case_when,
-    contains,
     define,
     desc,
     describe,
     distinct,
-    ends_with,
     filter,
     filter_rows,
     group_by,
     head,
     if_else,
     info,
-    matches,
     mutate,
-    one_of,
     order_by,
     rename,
     select,
     shape,
     slice_rows,
-    starts_with,
     summarise,
     summarize,
     tail,
@@ -73,6 +80,8 @@ from .tidy import (
     pull,
     replace_na,
     sample,
+    slice_max,
+    slice_min,
 )
 
 __all__ = [
@@ -104,6 +113,8 @@ __all__ = [
     "pull",
     "replace_na",
     "sample",
+    "slice_max",
+    "slice_min",
     "anti_join",
     "bind_cols",
     "bind_rows",
@@ -121,6 +132,11 @@ __all__ = [
     "contains",
     "matches",
     "one_of",
+    "everything",
+    "of_type",
+    "across",
+    "if_any",
+    "if_all",
     "desc",
     # GroupBy
     "GroupBy",

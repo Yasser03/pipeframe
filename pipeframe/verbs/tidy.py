@@ -5,6 +5,7 @@ Counting, sampling, column dropping and missing-value verbs.
 * :func:`pull` - extract one column as a Series
 * :func:`count` - number of rows per combination of values
 * :func:`sample` - random rows (per group on grouped data)
+* :func:`slice_max` / :func:`slice_min` - the rows with the largest / smallest values
 * :func:`drop_na` - remove rows with missing values
 * :func:`fill_na` / :func:`replace_na` - replace missing values with constants
 * :func:`fill` - carry the last (or next) known value into gaps, per group
@@ -19,11 +20,11 @@ import numpy as np
 import pandas as pd
 
 from ..core.dataframe import DataFrame
-from ..core.expressions import group_codes
+from ..core.expressions import capture_scope, evaluate, group_codes
 from ..core.series import Series
 from ..core.verb import Verb
 from ..exceptions import PipeFrameValueError
-from ._common import _check_columns, _frame
+from ._common import _check_columns, _frame, _unwrap
 from .groupby import GroupBy
 
 
@@ -190,6 +191,132 @@ def sample(
     return Verb(apply, "sample", (), shown)
 
 
+def _slice_by(
+    df: Any,
+    order_by: Hashable,
+    n: int | None,
+    prop: float | None,
+    with_ties: bool,
+    largest: bool,
+    scope: dict[str, Any],
+) -> Any:
+    verb = "slice_max" if largest else "slice_min"
+    data = _rows(df, verb)
+    grouped = isinstance(df, GroupBy)
+    codes = group_codes(df._grouped) if grouped else np.zeros(len(data))
+    if order_by in data.columns:
+        values: Any = data[order_by]
+    elif isinstance(order_by, str):
+        values = _unwrap(evaluate(data, order_by, scope, groups=codes if grouped else None))
+    else:
+        raise PipeFrameValueError(
+            f"{verb}() needs a column name or an expression, got {order_by!r}"
+        )
+    if not isinstance(values, pd.Series):
+        values = pd.Series(values, index=data.index)
+    positions = pd.RangeIndex(len(data))
+    ranked = values.reset_index(drop=True)
+    keys = pd.Series(codes, index=positions)
+    rank = ranked.groupby(keys, sort=False).rank(
+        method="min" if with_ties else "first", ascending=not largest
+    )
+    if prop is None:
+        limit: Any = n
+    else:
+        limit = np.floor(prop * keys.map(keys.value_counts()))
+    rank_values = rank.to_numpy(dtype=float, na_value=np.nan)  # nullable dtypes give NA
+    keep = rank_values <= np.asarray(limit, dtype=float)  # NaN (missing value) never kept
+    order = np.lexsort((rank_values[keep], codes[keep]))
+    return _rebuild(df, data.iloc[np.flatnonzero(keep)[order]])
+
+
+def _slice_options(n: int | None, prop: float | None, verb: str) -> int | None:
+    if n is not None and prop is not None:
+        raise PipeFrameValueError(f"{verb}() takes n= or prop=, not both")
+    if prop is not None:
+        if not 0 <= prop <= 1:
+            raise PipeFrameValueError(f"{verb}(prop=...) must be between 0 and 1, got {prop!r}")
+        return None
+    n = 1 if n is None else n
+    if not isinstance(n, int | np.integer) or isinstance(n, bool) or n < 0:
+        raise PipeFrameValueError(f"{verb}(n=...) must be a whole number >= 0, got {n!r}")
+    return int(n)
+
+
+def slice_max(
+    order_by: Hashable,
+    n: int | None = None,
+    *,
+    prop: float | None = None,
+    with_ties: bool = True,
+) -> Verb:
+    """
+    The rows with the largest values of ``order_by`` (per group on grouped data).
+
+    Parameters
+    ----------
+    order_by : str
+        A column, or an expression such as ``'revenue / cost'``.
+    n : int, default 1
+        Rows to keep (per group).
+    prop : float, optional
+        Fraction of the rows to keep instead (per group), rounded down.
+    with_ties : bool, default True
+        Keep every row tied with the last one kept, so more than ``n`` rows can
+        be returned. ``False`` breaks ties by row order.
+
+    Rows come out largest first (group by group), keep their index, and stay
+    grouped. Rows where ``order_by`` is missing are never kept.
+
+    Examples
+    --------
+    >>> df >> slice_max("salary", n=3)  # three best-paid employees
+    >>> df >> group_by("dept") >> slice_max("salary")  # best paid per department
+    >>> df >> slice_max("revenue / cost", prop=0.1)  # top 10% by margin
+    """
+    n = _slice_options(n, prop, "slice_max")
+    scope = capture_scope(order_by)
+    shown = {key: value for key, value in (("n", n), ("prop", prop)) if value is not None}
+    if not with_ties:
+        shown["with_ties"] = False
+    return Verb(
+        lambda df: _slice_by(df, order_by, n, prop, with_ties, True, scope),
+        "slice_max",
+        (order_by,),
+        shown,
+    )
+
+
+def slice_min(
+    order_by: Hashable,
+    n: int | None = None,
+    *,
+    prop: float | None = None,
+    with_ties: bool = True,
+) -> Verb:
+    """
+    The rows with the smallest values of ``order_by`` (per group on grouped data).
+
+    Takes the same arguments as :func:`slice_max`; rows come out smallest first.
+
+    Examples
+    --------
+    >>> df >> slice_min("price", n=5)
+    >>> df >> group_by("route") >> slice_min("duration", with_ties=False)
+    """
+    n = _slice_options(n, prop, "slice_min")
+    scope = capture_scope(order_by)
+    shown = {key: value for key, value in (("n", n), ("prop", prop)) if value is not None}
+    if not with_ties:
+        shown["with_ties"] = False
+    return Verb(
+        lambda df: _slice_by(df, order_by, n, prop, with_ties, False, scope),
+        "slice_min",
+        (order_by,),
+        shown,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Missing values
 # ---------------------------------------------------------------------------
@@ -333,4 +460,6 @@ __all__ = [
     "pull",
     "replace_na",
     "sample",
+    "slice_max",
+    "slice_min",
 ]

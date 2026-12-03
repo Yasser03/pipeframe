@@ -29,7 +29,7 @@ _REPR_LIMIT = 60
 
 def _short_repr(value: Any) -> str:
     """repr() that stays readable for large arguments (lists, frames, lambdas)."""
-    if isinstance(value, Verb):
+    if isinstance(value, Verb) or getattr(value, "_full_repr", False):
         return repr(value)
     if inspect.isfunction(value) or inspect.isbuiltin(value):
         return getattr(value, "__name__", "<function>")
