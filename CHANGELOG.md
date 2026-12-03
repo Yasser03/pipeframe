@@ -59,6 +59,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     compatible type (alias `replace_na`);
   - `fill(*cols, direction=)` carries values down or up within groups;
   - `where` and `order_by` aliases.
+- **`across()`** applies one expression (or a `{label: expression}` dict) to many
+  columns in `define` and `summarize`, with `_` standing for the column:
+  `across(of_type("number"), "mean(_)")`. `names=` builds the output names from
+  `{col}` and `{fn}`. **`if_any()` / `if_all()`** combine a condition over many
+  columns in `filter`, `if_else` and `case_when`.
+- Selection helpers:
+  - `everything()` and `of_type("number" | "string" | "datetime" | "bool" | ...)`;
+  - `-selector` leaves columns out (`select(of_type("number"), -starts_with("tmp_"))`);
+  - lists can mix names and selectors;
+  - helpers print as the call that made them, e.g. `select(starts_with('x'))`.
+- **`slice_max()` / `slice_min()`**: the rows with the largest or smallest values, per
+  group, by `n` or `prop`, with or without ties. `order_by` can be an expression.
+- **Time-based windows**: `rolling_mean(x, '7D', on=date)` and the other `rolling_*`
+  functions take a time window and the dates, per group and in date order.
+- `floor_date(x, unit)` buckets dates by year, quarter, month, week, day, hour,
+  minute or any pandas frequency; `round(x, digits)` in expressions.
 - `rename({old: new})` accepts a dict as well as `new='old'` keywords.
 - `summarize` accepts method-style aggregates (`'sku.nunique()'`, `'(price * qty).sum()'`).
 - Grouped data prints with a `# Groups: dept [3]` header, also in notebooks.

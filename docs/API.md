@@ -29,6 +29,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 4. [Expression Functions](#expression-functions)
    - [Aggregates](#aggregates)
    - [Window functions](#window-functions)
+   - [Element-wise helpers](#element-wise-helpers)
    - [Operators](#operators)
 5. [Joins](#joins)
    - [Mutating joins](#mutating-joins)
@@ -39,6 +40,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [count()](#count)
    - [drop() and pull()](#drop-and-pull)
    - [sample()](#sample)
+   - [slice_max() and slice_min()](#slice_max-and-slice_min)
    - [drop_na(), fill_na() and fill()](#drop_na-fill_na-and-fill)
 7. [Reshape Operations](#reshape-operations)
    - [pivot_longer()](#pivot_longer)
@@ -50,6 +52,8 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [if_else()](#if_else)
    - [case_when()](#case_when)
 9. [Column Selection Helpers](#column-selection-helpers)
+   - [across()](#across)
+   - [if_any() and if_all()](#if_any-and-if_all)
 10. [I/O Operations](#io-operations)
 11. [Utility Functions](#utility-functions)
 
@@ -326,6 +330,8 @@ df >> filter('age > @min_age & city in @cities')
 - `&` and `|` bind more loosely than comparisons: `'a > 1 & b < 2'` is `(a > 1) & (b < 2)`
 - Aggregates compare each row with its group after `group_by`:
   `df >> group_by('dept') >> filter('salary > mean(salary)')`
+- One condition over many columns: `filter(if_any(starts_with('score_'), '_ > 90'))`
+  (see [if_any() and if_all()](#if_any-and-if_all))
 - `where()` is an alias
 
 ---
@@ -770,7 +776,7 @@ Use `arrange()` first when order matters.
 | `percent_rank(x)`, `cume_dist(x)` | rank scaled to 0 - 1 |
 | `ntile(x, n)` | bucket number 1 - `n` |
 | `desc(x)` | reverses the order of a ranking: `min_rank(desc(x))` |
-| `rolling_mean(x, window, min_periods=None, center=False)` | moving average; also `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` |
+| `rolling_mean(x, window, min_periods=None, center=False, on=None)` | moving average; also `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` |
 | `coalesce(x, y, ...)` | first non-missing value |
 
 ```python
@@ -785,10 +791,35 @@ Use `arrange()` first when order matters.
     ))
 ```
 
+`window` is a number of rows, or a time span such as `'7D'`, `'12h'` or `'30min'`
+together with `on=`, the dates (a column, or its name). With `on=`, rows are taken
+in date order within each group, whatever the order of the frame:
+
+```python
+sales >> group_by('store') >> define(
+    week_avg="rolling_mean(revenue, '7D', on=date)",   # the last 7 days, gaps respected
+    last_3="rolling_sum(revenue, 3, on=date)",          # the last 3 rows by date
+)
+```
+
 Expressions built from these functions, arithmetic, numpy ufuncs and element-wise
 methods (`.str`, `.dt`, `.abs()`, ...) are computed for all groups in one vectorised
 pass. Other expressions, such as `'x - x.mean()'`, are evaluated one group at a time.
 The result is the same, only slower.
+
+### Element-wise helpers
+
+| Function | Result |
+|----------|--------|
+| `round(x, digits=0)` | rounded numbers |
+| `floor_date(x, unit)` | the start of the period each date falls in. `unit` is `'year'`, `'quarter'`, `'month'`, `'week'` (weeks start on Monday), `'day'`, `'hour'`, `'minute'`, `'second'` or a pandas frequency such as `'15min'` or `'W-SUN'` |
+
+```python
+monthly = (sales
+    >> define(month="floor_date(date, 'month')")
+    >> group_by('store', 'month')
+    >> summarize(revenue='sum(revenue)'))
+```
 
 The math names `abs`, `sqrt`, `exp`, `log`, `log1p`, `expm1`, `log10`, `sin`, `cos`,
 `tan`, `arcsin`, `arccos`, `arctan`, `arctan2`, `sinh`, `cosh`, `tanh`, `arcsinh`,
@@ -952,6 +983,29 @@ Random rows. On grouped data, `n` rows (or the fraction `frac`) of every group.
 ```python
 df >> sample(n=100, random_state=0)
 df >> group_by('dept') >> sample(frac=0.1)
+```
+
+### slice_max() and slice_min()
+
+```python
+slice_max(order_by, n=1, *, prop=None, with_ties=True) -> Verb
+slice_min(order_by, n=1, *, prop=None, with_ties=True) -> Verb
+```
+
+The rows with the largest (smallest) values of `order_by`, a column or an
+expression, per group on grouped data.
+
+- `n` rows, or a fraction `prop` of the rows (rounded down), per group.
+- `with_ties=True` also keeps rows tied with the last one, so more than `n` rows
+  can come back. `False` breaks ties by row order.
+- Rows come out largest (smallest) first, group by group. They keep their index
+  and the grouping, like `filter()`.
+- Rows where `order_by` is missing are never kept.
+
+```python
+df >> slice_max('salary', n=3)                        # three best paid
+df >> group_by('dept') >> slice_max('salary')         # best paid per department
+df >> slice_min('price / weight', prop=0.1)           # cheapest 10% per kilo
 ```
 
 ### drop_na(), fill_na() and fill()
@@ -1261,37 +1315,19 @@ df >> define(
 
 ## Column Selection Helpers
 
-### starts_with()
+Selection helpers choose columns in `select()`, `drop()`, `drop_na()`, `fill()`,
+`across()`, `if_any()` and `if_all()`. They can be mixed with names, `'a:c'`
+ranges and lists, and a `-` in front leaves their columns out.
 
-Select columns starting with a prefix.
-
-```python
-starts_with(prefix: str) -> list
-```
-
-### ends_with()
-
-Select columns ending with a suffix.
-
-```python
-ends_with(suffix: str) -> list
-```
-
-### contains()
-
-Select columns containing a pattern.
-
-```python
-contains(pattern: str) -> list
-```
-
-### matches()
-
-Select columns matching a regex pattern.
-
-```python
-matches(pattern: str) -> list
-```
+| Helper | Columns |
+|--------|---------|
+| `starts_with(prefix)` | names starting with `prefix` |
+| `ends_with(suffix)` | names ending with `suffix` |
+| `contains(text)` | names containing `text` |
+| `matches(pattern)` | names matching a regular expression (from the start) |
+| `one_of(*names)` | the listed names that exist |
+| `everything()` | every column |
+| `of_type(*kinds)` | columns of a kind: `'number'`, `'string'`, `'datetime'`, `'timedelta'`, `'bool'`, `'category'` |
 
 **Examples:**
 
@@ -1303,6 +1339,57 @@ df >> select(
     contains('revenue'),
     matches(r'Q[1-4]_\d{4}')
 )
+df >> select(of_type('number'), -starts_with('tmp_'))   # numbers, except temporary columns
+df >> select(['id', starts_with('score_')])             # names and helpers in one list
+```
+
+Helpers print as the call that made them: `select(starts_with('x'))`.
+
+### across()
+
+Apply the same expression to several columns, in `define()` and `summarize()`.
+
+```python
+across(columns, functions, *, names=None) -> Across
+```
+
+**Parameters:**
+- `columns` : a name, a list, a `'a:c'` range or a selection helper. Grouping
+  columns are never included.
+- `functions` : an expression in which `_` stands for the column (`'_ * 100'`,
+  `'mean(_)'`, `'_.str.strip()'`), a callable receiving the column as a Series,
+  or a `{label: function}` dict to apply several.
+- `names` : how to name the results, from `{col}` and `{fn}` (the dict label).
+  The default is `'{col}'` for one function, so the columns are replaced, and
+  `'{col}_{fn}'` for a dict.
+
+`across()` items come before the keyword arguments: `define(across(...), total='a + b')`.
+
+```python
+df >> define(across(['price', 'tax'], 'round(_, 2)'))
+df >> define(across(starts_with('name_'), '_.str.strip().str.title()'))
+df >> group_by('dept') >> define(across(of_type('number'), '_ - mean(_)', names='{col}_centred'))
+df >> group_by('dept') >> summarize(
+    across(['salary', 'age'], {'mean': 'mean(_)', 'max': 'max(_)'}),
+    n='n()',
+)
+df >> summarize(across(of_type('number'), lambda s: s.isna().sum()))   # missing values per column
+```
+
+### if_any() and if_all()
+
+A condition over several columns, for `filter()`, `if_else()` and `case_when()`:
+
+```python
+if_any(columns, condition) -> Across     # true where any column meets the condition
+if_all(columns, condition) -> Across     # true where every column does
+```
+
+```python
+df >> filter(if_any(starts_with('score_'), '_ > 90'))
+df >> filter(if_all(['q1', 'q2', 'q3', 'q4'], '_ > 0'))
+df >> filter(if_any(everything(), '_.isna()'))          # rows with a missing value
+df >> define(flag=if_else(if_any(starts_with('test_'), '_ == "fail"'), 'check', 'ok'))
 ```
 
 ---

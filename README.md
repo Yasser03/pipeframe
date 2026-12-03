@@ -46,6 +46,8 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - ♻️ **Reusable Pipelines** - `filter(...) >> define(...)` is a value you can name, reuse and inspect
 - 🤝 **Joins** - `left_join`, `inner_join`, `full_join`, `semi_join`, `anti_join`, `cross_join`, `bind_rows`
 - 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... per group in `define` and `filter`
+- 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any(...)`, `if_all(...)`
+- ⏱️ **Time Series** - rolling windows over time (`'7D'`), `floor_date()` buckets, `lag`, `pct_change`, `fill`
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
 - 🧪 **Tested on pandas 2.0 - 3.x** - and numpy 1.23 - 2.x, Python 3.10 - 3.14
@@ -203,10 +205,51 @@ As in dplyr, `define`, `filter`, `arrange` and `select` keep the grouping, and
 | Ranking | `row_number`, `min_rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `desc` |
 | Rolling windows | `rolling_mean`, `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` |
 | Missing values | `coalesce` |
+| Element-wise | `round(x, digits)`, `floor_date(x, 'month')`, `abs`, `sqrt`, `log`, ... |
 
 An expression built from these functions, arithmetic and element-wise methods is
 computed for all groups in one vectorised pass: about 15 ms for 200,000 rows in
 10,000 groups. Other expressions are evaluated one group at a time.
+
+### Many columns at once: `across()`, `if_any()`, `if_all()`
+
+In the expression, `_` stands for each column:
+
+```python
+df >> define(across(['price', 'tax'], 'round(_, 2)'))                  # replace columns
+df >> define(across(of_type('number'), '_ / sum(_)', names='{col}_share'))
+df >> group_by('dept') >> summarize(
+    across(['salary', 'age'], {'mean': 'mean(_)', 'max': 'max(_)'}),   # salary_mean, salary_max, ...
+    n='n()',
+)
+df >> filter(if_any(starts_with('score_'), '_ > 90'))                   # any score above 90
+df >> filter(if_all(of_type('number'), '_.notna()'))                    # no missing numbers
+```
+
+Columns are chosen with names, lists, `'a:c'` ranges and selection helpers:
+`starts_with`, `ends_with`, `contains`, `matches`, `one_of`, `everything()` and
+`of_type('number' | 'string' | 'datetime' | 'bool' | ...)`. A `-` in front leaves
+columns out: `select(of_type('number'), -starts_with('tmp_'))`. Grouping columns
+are never included in `across()`.
+
+### Time series
+
+```python
+daily = sales >> group_by('store') >> define(
+    week_avg="rolling_mean(revenue, '7D', on=date)",    # the last 7 days, not the last 7 rows
+    week_max="rolling_max(revenue, '7D', on=date)",
+)
+
+monthly = (sales
+    >> define(month="floor_date(date, 'month')")
+    >> group_by('store', 'month')
+    >> summarize(revenue='sum(revenue)', days='n()'))
+```
+
+A time window (`'7D'`, `'12h'`, ...) needs `on=`, the dates. Rows are taken in
+date order within each group, whatever the order of the frame, and gaps in the
+dates are respected. `floor_date(x, unit)` gives the start of the year, quarter,
+month, week (Monday), day, hour or minute, or of any pandas frequency such as `'15min'`.
 
 ### pandas-style expressions
 
@@ -230,6 +273,8 @@ df >> fill_na(0)                                   # fills numeric columns only
 df >> fill_na(city='unknown')
 readings >> arrange('time') >> group_by('sensor') >> fill('temp')   # carry the last reading forward
 df >> group_by('dept') >> sample(n=1, random_state=0)               # one row per department
+df >> group_by('dept') >> slice_max('salary', n=3)                  # three best paid per department
+df >> slice_min('price / weight', prop=0.1)                         # cheapest 10% per kilo
 df >> filter('active') >> pull('email')            # a Series
 ```
 
@@ -408,6 +453,9 @@ df >> select(
 
 # Column ranges
 df >> select('id', 'name:salary')  # Select from 'name' to 'salary'
+
+# By type, and leaving columns out
+df >> select(of_type('number'), -starts_with('tmp_'))
 ```
 
 ### I/O Operations
@@ -644,14 +692,16 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ Grouped `define`, `filter`, `arrange` and `select` with window functions
 - ✅ Time-series helpers: `lag`/`lead`, `diff`, `pct_change`, rolling windows, `fill`
 - ✅ `count`, `drop`, `pull`, `sample`, `drop_na`, `fill_na`
+- ✅ `across()`, `if_any()`, `if_all()` and type-based selectors (`of_type`, `everything`, `-selector`)
+- ✅ Time-based windows (`rolling_mean(x, '7D', on=date)`) and `floor_date()` time buckets
+- ✅ `slice_max` / `slice_min`
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] `across()`: one expression applied to many columns
-- [ ] Time-based windows (`rolling_mean(x, '7D', on='date')`) and resampling
-- [ ] `slice_max` / `slice_min` and other row-slicing verbs
+- [ ] `complete()` to add missing combinations, e.g. weeks without sales
 - [ ] Lazy pipelines that push filters before joins and drop unused columns
+- [ ] `nest()` / `unnest()` for per-group models and lists
 - [ ] Enhanced plotting integration
 
 ### Future (v1.0.0)

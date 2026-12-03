@@ -15,7 +15,7 @@ This is a complete, production-ready Python package ready for GitHub and PyPI pu
 
 ```
 pipeframe/
-├── pipeframe/                  # Main package (~7,600 lines of Python)
+├── pipeframe/                  # Main package (~8,400 lines of Python)
 │   ├── __init__.py            # Public API; __version__ read from package metadata
 │   ├── _compat.py             # pandas 2.x / 3.x compatibility shims
 │   ├── exceptions.py          # Custom exception hierarchy (with "did you mean" hints)
@@ -31,19 +31,21 @@ pipeframe/
 │   ├── verbs/                 # Data manipulation verbs
 │   │   ├── manipulate.py      # define, filter, select, arrange, summarize, ...
 │   │   ├── groupby.py         # GroupBy object
+│   │   ├── columns.py         # Selection helpers, across(), if_any(), if_all()
 │   │   ├── join.py            # left/right/inner/full/semi/anti/cross joins, bind_rows/cols
-│   │   ├── tidy.py            # count, drop, pull, sample, drop_na, fill_na, fill
+│   │   ├── tidy.py            # count, drop, pull, sample, slice_max/min, drop_na, fill_na, fill
 │   │   └── reshape.py         # pivot_longer/wider, separate, unite, ...
 │   ├── io/
 │   │   └── readers.py         # Readers and writers
 │   └── utils/
 │       └── helpers.py         # Pipeline profiling / debugging helpers
-├── tests/                     # 194 tests (pytest + Hypothesis)
+├── tests/                     # 229 tests (pytest + Hypothesis)
 │   ├── test_basic.py          # Core behaviour
 │   ├── test_verbs.py          # Verbs, pipelines, pandas interop, @variables
-│   ├── test_windows.py        # Grouped verbs, aggregates and window functions
+│   ├── test_windows.py        # Grouped verbs, aggregates, window and time functions
 │   ├── test_join.py           # Joins, bind_rows, bind_cols
-│   ├── test_tidy.py           # count, drop, pull, sample, missing values
+│   ├── test_across.py         # Selectors, across(), if_any(), if_all()
+│   ├── test_tidy.py           # count, drop, pull, sample, slice_max/min, missing values
 │   ├── test_summarize.py      # Aggregation planner
 │   ├── test_security.py       # Known expression-escape attempts
 │   ├── test_compat.py         # pandas 2.0 - 3.x behaviour
@@ -65,10 +67,10 @@ pipeframe/
 
 ## ✨ Key Features
 
-### 1. Complete Implementation (~7,600 lines)
+### 1. Complete Implementation (~8,400 lines)
 - ✅ Core DataFrame, Series, Index classes
-- ✅ 80+ exported verbs, helpers and classes
-- ✅ Joins, grouped verbs and window functions
+- ✅ 90 exported verbs, helpers and classes
+- ✅ Joins, grouped verbs, window functions and `across()`
 - ✅ 11 data readers + 4 writers
 - ✅ 11 reshape operations
 - ✅ Complete GroupBy functionality
@@ -327,7 +329,7 @@ Contributions are welcome! See CONTRIBUTING.md for guidelines.
 
 Areas we especially welcome contributions:
 - Performance optimizations
-- Additional verbs (`across`, `slice_max`, time-based windows)
+- Additional verbs (`complete`, `nest` / `unnest`)
 - Backend support (Polars, DuckDB)
 - Documentation improvements
 - Example notebooks

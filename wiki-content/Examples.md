@@ -173,6 +173,7 @@ clean_readings = (readings
     >> fill('temp')                                   # carry the last reading forward
     >> define(
         change='diff(temp)',
+        day_avg="rolling_mean(temp, '24h', on=time)",  # the last 24 hours of this sensor
         anomaly='abs(temp - mean(temp)) > 3 * std(temp)',
     )
     >> ungroup()
@@ -185,6 +186,18 @@ clean_readings = (readings
 
 The three best-paid employees per department, and how far each is above the
 department average:
+
+```python
+top_paid = (employees
+    >> group_by('dept')
+    >> define(above_avg='salary - mean(salary)')
+    >> slice_max('salary', n=3)
+    >> ungroup()
+)
+```
+
+The same with a window function, which also gives each employee's share of the
+department's pay bill:
 
 ```python
 top_paid = (employees

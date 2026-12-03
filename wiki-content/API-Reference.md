@@ -10,6 +10,7 @@ Complete reference for all PipeFrame functions and classes.
 - [Data Transformation](#data-transformation)
 - [Grouping & Aggregation](#grouping--aggregation)
 - [Window Functions](#window-functions)
+- [Many Columns at Once](#many-columns-at-once)
 - [Joining & Combining](#joining--combining)
 - [Sorting & Ordering](#sorting--ordering)
 - [Reshaping](#reshaping)
@@ -295,8 +296,9 @@ group after `group_by` (or over the whole frame):
 | `diff(x)`, `pct_change(x)` | change since the previous row |
 | `cumsum`, `cumprod`, `cummin`, `cummax`, `cummean` | running totals |
 | `row_number()`, `min_rank(x)`, `dense_rank(x)`, `percent_rank(x)`, `cume_dist(x)`, `ntile(x, n)` | ranking; `desc(x)` ranks largest first |
-| `rolling_mean(x, window)`, `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` | moving windows |
+| `rolling_mean(x, window)`, `rolling_sum`, `rolling_min`, `rolling_max`, `rolling_median`, `rolling_std`, `rolling_var` | moving windows; `window` is a row count, or a time span like `'7D'` with `on=date` |
 | `coalesce(x, y, ...)` | first non-missing value |
+| `round(x, digits)`, `floor_date(x, 'month')` | element-wise: rounding; start of the year / quarter / month / week / day / hour |
 
 Aggregates such as `mean(x)` or `n()` are repeated on every row of the group.
 
@@ -311,6 +313,48 @@ Aggregates such as `mean(x)` or `n()` are repeated on every row of the group.
         week_avg='rolling_mean(revenue, 7, min_periods=1)',
         best='min_rank(desc(revenue))',
     ))
+
+# Windows over time: the last 7 days, whatever the row order or gaps
+sales >> group_by('store') >> define(week_avg="rolling_mean(revenue, '7D', on=date)")
+
+# Monthly totals
+sales >> define(month="floor_date(date, 'month')") >> group_by('store', 'month') >> summarize(revenue='sum(revenue)')
+```
+
+---
+
+## Many Columns at Once
+
+### across()
+
+Apply one expression to several columns in `define()` or `summarize()`. `_`
+stands for the column.
+
+```python
+across(columns, functions, names=None)   # inside define() or summarize()
+```
+
+**Examples:**
+```python
+# Replace columns
+df >> define(across(['price', 'tax'], 'round(_, 2)'))
+
+# New columns, named from {col} (and {fn} for several functions)
+df >> define(across(of_type('number'), '_ / sum(_)', names='{col}_share'))
+
+# Several summaries per column: salary_mean, salary_max, age_mean, age_max
+df >> group_by('department') >> summarize(
+    across(['salary', 'age'], {'mean': 'mean(_)', 'max': 'max(_)'})
+)
+```
+
+### if_any() / if_all()
+
+One condition over several columns, in `filter()`, `if_else()` or `case_when()`.
+
+```python
+df >> filter(if_any(starts_with('score_'), '_ > 90'))   # any score above 90
+df >> filter(if_all(of_type('number'), '_ >= 0'))       # no negative numbers
 ```
 
 ---
@@ -508,6 +552,21 @@ df >> sample(frac=0.1, random_state=0)
 df >> group_by('department') >> sample(n=2)
 ```
 
+### slice_max() / slice_min()
+
+The rows with the largest / smallest values, per group on grouped data.
+
+```python
+df >> slice_max(order_by, n=1, prop=None, with_ties=True)
+```
+
+**Examples:**
+```python
+df >> slice_max('salary', n=3)                    # three best paid
+df >> group_by('department') >> slice_max('salary')   # best paid per department
+df >> slice_min('price / weight', prop=0.1)       # cheapest 10% per kilo
+```
+
 ### distinct()
 
 Remove duplicate rows.
@@ -624,6 +683,25 @@ Select columns matching regex pattern.
 
 ```python
 df >> select(matches(r'\d{4}'))  # Columns with 4 digits
+```
+
+### everything() / of_type()
+
+Every column, or the columns of a kind: `'number'`, `'string'`, `'datetime'`,
+`'timedelta'`, `'bool'` or `'category'`.
+
+```python
+df >> select(of_type('number'))
+df >> summarize(across(of_type('number'), 'mean(_)'))
+```
+
+### Leaving columns out
+
+A `-` in front of a selector, or of a column name, excludes its columns:
+
+```python
+df >> select(of_type('number'), -starts_with('tmp_'))
+df >> select('-password')
 ```
 
 ---
