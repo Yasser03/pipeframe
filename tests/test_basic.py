@@ -69,7 +69,7 @@ class TestFilter:
     def test_filter_invalid_column(self):
         """Test error on invalid column."""
         df = DataFrame({"x": [1, 2, 3]})
-        with pytest.raises(Exception):  # Will raise query error
+        with pytest.raises(PipeFrameExpressionError, match="nonexistent"):
             df >> filter("nonexistent > 2")
 
 
