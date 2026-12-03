@@ -271,7 +271,7 @@ def test_info_passes_data_through(employees):
 
 def test_grouped_data_gives_clear_error(employees):
     with pytest.raises(PipeFrameTypeError, match="ungroup"):
-        employees >> group_by("dept") >> define(x="age * 2")
+        employees >> group_by("dept") >> distinct()
 
 
 def test_regrouping_replaces_groups(employees):
