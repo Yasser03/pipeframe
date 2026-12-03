@@ -57,6 +57,7 @@ from .manipulate import (
     ungroup,
     where,
 )
+from .plot import plot
 from .reshape import (
     gather,
     melt,
@@ -71,6 +72,7 @@ from .reshape import (
     unite,
     unstack,
 )
+from .structure import complete, full_seq, nest, unnest
 from .tidy import (
     count,
     drop,
@@ -115,6 +117,11 @@ __all__ = [
     "sample",
     "slice_max",
     "slice_min",
+    "complete",
+    "full_seq",
+    "nest",
+    "unnest",
+    "plot",
     "anti_join",
     "bind_cols",
     "bind_rows",

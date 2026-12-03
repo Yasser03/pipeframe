@@ -28,6 +28,14 @@ from .series import Series
 from .verb import pipe
 
 
+def _cell_summary(value: Any) -> Any:
+    """``<DataFrame [2 x 3]>`` for a table held in a cell; other values unchanged."""
+    if isinstance(value, DataFrame | pd.DataFrame):
+        rows, columns = value.shape
+        return f"<DataFrame [{rows} x {columns}]>"
+    return value
+
+
 class DataFrame:
     """
     PipeFrame DataFrame - A grammar-based data structure for manipulation.
@@ -156,13 +164,31 @@ class DataFrame:
         """Return number of rows."""
         return len(self._data)
 
+    def _for_display(self) -> pd.DataFrame:
+        """The data, with tables held in cells (from ``nest()``) shown as a short summary."""
+        data = self._data
+        nested = []
+        for position in range(data.shape[1]):
+            column = data.iloc[:, position]
+            if column.dtype != object:
+                continue
+            first = next((value for value in column.to_numpy() if value is not None), None)
+            if isinstance(first, DataFrame | pd.DataFrame):
+                nested.append(position)
+        if not nested:
+            return data
+        data = data.copy(deep=False)
+        for position in nested:
+            data.isetitem(position, data.iloc[:, position].map(_cell_summary))
+        return data
+
     def __repr__(self) -> str:
         """String representation."""
-        return f"<pipeframe.DataFrame shape={self.shape}>\n{self._data.__repr__()}"
+        return f"<pipeframe.DataFrame shape={self.shape}>\n{self._for_display().__repr__()}"
 
     def __str__(self) -> str:
         """String representation for printing."""
-        return self._data.__str__()
+        return self._for_display().__str__()
 
     def __iter__(self) -> Iterator[Any]:
         """Iterate over column names."""
@@ -174,7 +200,7 @@ class DataFrame:
 
     def _repr_html_(self) -> str | None:
         """Rich HTML rendering in Jupyter notebooks."""
-        return self._data._repr_html_()
+        return self._for_display()._repr_html_()
 
     def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
         """Support ``np.asarray(df)``."""

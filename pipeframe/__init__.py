@@ -127,6 +127,7 @@ from .verbs.manipulate import (
     ungroup,
     where,
 )
+from .verbs.plot import plot
 
 # Reshape operations
 from .verbs.reshape import (
@@ -143,6 +144,7 @@ from .verbs.reshape import (
     unite,
     unstack,
 )
+from .verbs.structure import complete, full_seq, nest, unnest
 from .verbs.tidy import (
     count,
     drop,
@@ -198,6 +200,11 @@ __all__ = [
     "sample",
     "slice_max",
     "slice_min",
+    "complete",
+    "full_seq",
+    "nest",
+    "unnest",
+    "plot",
     "anti_join",
     "bind_cols",
     "bind_rows",
