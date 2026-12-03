@@ -5,6 +5,10 @@ This module defines all custom exceptions used throughout PipeFrame,
 providing better error messages and exception handling.
 """
 
+import difflib
+from collections.abc import Hashable, Sequence
+from typing import Any
+
 
 class PipeFrameError(Exception):
     """Base exception for all PipeFrame-related errors."""
@@ -28,11 +32,31 @@ class PipeFrameValueError(PipeFrameError, ValueError):
 class PipeFrameColumnError(PipeFrameError, KeyError):
     """Raised when a referenced column doesn't exist in the DataFrame."""
 
-    def __init__(self, column: str, available: list[str] | None = None):
-        message = f"Column '{column}' not found"
-        if available:
-            message += f". Available columns: {available}"
+    def __init__(
+        self, column: Hashable | Sequence[Hashable], available: Sequence[Any] | None = None
+    ):
+        missing = list(column) if isinstance(column, list | tuple) else [column]
+        if len(missing) == 1:
+            message = f"Column {missing[0]!r} not found"
+        else:
+            message = f"Columns {missing} not found"
+        if available is not None:
+            candidates = [str(col) for col in available]
+            hints = [
+                hint
+                for col in missing
+                for hint in difflib.get_close_matches(str(col), candidates, n=1, cutoff=0.6)
+            ]
+            if hints:
+                message += f". Did you mean {' or '.join(repr(h) for h in dict.fromkeys(hints))}?"
+            message += f" Available columns: {list(available)}"
+        self.column = column
+        self.message = message
         super().__init__(message)
+
+    def __str__(self) -> str:
+        # KeyError.__str__ wraps the message in quotes; show it as written.
+        return self.message
 
 
 class PipeFrameExpressionError(PipeFrameError):

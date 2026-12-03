@@ -4,6 +4,8 @@ GroupBy implementation for PipeFrame.
 Provides group-by-apply-combine functionality with verb interface.
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from typing import Any
 
@@ -11,6 +13,7 @@ import pandas as pd
 
 from ..core.dataframe import DataFrame
 from ..core.series import Series
+from ..core.verb import pipe
 from ..exceptions import PipeFrameGroupByError
 
 
@@ -37,16 +40,15 @@ class GroupBy:
         dropna: bool = True,
     ):
         """Initialize GroupBy."""
-        self._df = df
+        self._df = df if isinstance(df, DataFrame) else DataFrame(df)
         self._by = [by] if isinstance(by, str) else by
-
-        # Get pandas DataFrame
-        if isinstance(df, DataFrame):
-            pdf = df._data
-        else:
-            pdf = df
-
-        self._grouped = pdf.groupby(
+        # Kept so verbs such as summarize() can regroup derived columns consistently.
+        self._options: dict[str, Any] = {
+            "sort": sort,
+            "observed": observed,
+            "dropna": dropna,
+        }
+        self._grouped = self._df._data.groupby(
             by=by,
             level=level,
             as_index=as_index,
@@ -56,11 +58,18 @@ class GroupBy:
             dropna=dropna,
         )
 
-    def __rshift__(self, other: Callable) -> DataFrame:
-        """Enable piping from grouped data."""
+    def __rshift__(self, other: Callable[[Any], Any]) -> Any:
+        """Enable piping from grouped data: ``grouped >> summarize(...)``."""
         if not callable(other):
             raise PipeFrameGroupByError(f"Cannot pipe to non-callable: {type(other).__name__}")
-        return other(self)
+        return pipe(self, other)
+
+    def __repr__(self) -> str:
+        return f"<pipeframe.GroupBy by={self._by} ngroups={self.ngroups}>"
+
+    def __len__(self) -> int:
+        """Number of groups."""
+        return self.ngroups
 
     @property
     def groups(self) -> dict:

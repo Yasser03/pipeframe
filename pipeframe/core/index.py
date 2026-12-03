@@ -4,7 +4,10 @@ PipeFrame Index implementation - enhanced pandas Index wrapper.
 This module provides an Index class that wraps pandas Index objects.
 """
 
-from typing import Any, Union
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -35,7 +38,7 @@ class Index:
         else:
             self._data = pd.Index(data, dtype=dtype, copy=copy, name=name)
 
-    def __getitem__(self, key: Any) -> Union["Index", Any]:
+    def __getitem__(self, key: Any) -> Index | Any:
         """Get item from Index."""
         result = self._data[key]
         if isinstance(result, pd.Index):
@@ -45,6 +48,22 @@ class Index:
     def __len__(self) -> int:
         """Return length of Index."""
         return len(self._data)
+
+    def __iter__(self) -> Iterator[Any]:
+        """Iterate over the labels."""
+        return iter(self._data)
+
+    def __contains__(self, label: object) -> bool:
+        """Return True if ``label`` is in the Index (O(1) hash lookup)."""
+        return label in self._data
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
+        """Support ``np.asarray(index)``."""
+        return np.asarray(self._data, dtype=dtype)
+
+    def tolist(self) -> list[Any]:
+        """Convert to Python list (pandas spelling)."""
+        return self._data.tolist()
 
     def __repr__(self) -> str:
         """String representation."""
@@ -89,7 +108,7 @@ class Index:
         return self._data.copy()
 
     @classmethod
-    def from_pandas(cls, index: pd.Index) -> "Index":
+    def from_pandas(cls, index: pd.Index) -> Index:
         """Create from pandas Index."""
         return cls(index)
 
@@ -101,11 +120,11 @@ class Index:
         """Convert to Python list."""
         return self._data.tolist()
 
-    def copy(self, deep: bool = True) -> "Index":
+    def copy(self, deep: bool = True) -> Index:
         """Copy Index."""
         return Index(self._data.copy(deep=deep))
 
-    def unique(self) -> "Index":
+    def unique(self) -> Index:
         """Return unique values."""
         return Index(self._data.unique())
 

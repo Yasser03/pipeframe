@@ -9,6 +9,34 @@ This module provides all the data manipulation verbs including:
 """
 
 from .groupby import GroupBy
+from .manipulate import (
+    arrange,
+    case_when,
+    contains,
+    define,
+    desc,
+    describe,
+    distinct,
+    ends_with,
+    filter,
+    filter_rows,
+    group_by,
+    head,
+    if_else,
+    info,
+    matches,
+    mutate,
+    one_of,
+    rename,
+    select,
+    shape,
+    slice_rows,
+    starts_with,
+    summarise,
+    summarize,
+    tail,
+    ungroup,
+)
 from .reshape import (
     gather,
     melt,
@@ -24,15 +52,34 @@ from .reshape import (
     unstack,
 )
 
-# Note: manipulate verbs will be imported when that module is created
-# from .manipulate import (
-#     arrange, case_when, contains, define, desc, distinct,
-#     ends_with, filter, filter_rows, group_by, if_else,
-#     matches, mutate, one_of, rename, select, slice_rows,
-#     starts_with, summarize, ungroup
-# )
-
 __all__ = [
+    # Manipulation verbs
+    "define",
+    "mutate",
+    "select",
+    "filter",
+    "filter_rows",
+    "arrange",
+    "group_by",
+    "summarize",
+    "summarise",
+    "head",
+    "tail",
+    "shape",
+    "info",
+    "describe",
+    "ungroup",
+    "rename",
+    "distinct",
+    "slice_rows",
+    "if_else",
+    "case_when",
+    "starts_with",
+    "ends_with",
+    "contains",
+    "matches",
+    "one_of",
+    "desc",
     # GroupBy
     "GroupBy",
     # Reshape operations

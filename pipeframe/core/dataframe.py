@@ -9,18 +9,23 @@ This module provides a production-ready DataFrame class with:
 - Performance optimizations
 """
 
-from collections.abc import Callable
-from typing import Any, Optional, Union
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from .._compat import fill_missing, map_elements
 from ..exceptions import (
     PipeFrameColumnError,
     PipeFrameTypeError,
 )
+from ._delegate import delegate
 from .index import Index
 from .series import Series
+from .verb import pipe
 
 
 class DataFrame:
@@ -50,9 +55,9 @@ class DataFrame:
 
     Security Notes
     --------------
-    String expressions are evaluated using pandas' eval() which provides
-    some sandboxing, but you should still only use expressions from
-    trusted sources.
+    String expressions are parsed and validated before evaluation (see
+    ``pipeframe.core.expressions``). Validation is defense in depth, not a
+    sandbox: do not evaluate expressions supplied by untrusted users.
     """
 
     def __init__(
@@ -75,51 +80,32 @@ class DataFrame:
     # Magic Methods
     # ======================================================================
 
-    def __rshift__(self, other: Callable) -> "DataFrame":
+    def __rshift__(self, other: Callable[[Any], Any]) -> Any:
         """
-        Pipe operator for verb chaining with enhanced error handling.
+        Pipe operator: ``df >> verb`` is ``verb(df)``.
 
         Parameters
         ----------
         other : callable
-            Function to apply to this DataFrame
+            Verb, pipeline or any function taking a DataFrame.
 
         Returns
         -------
-        DataFrame
-            Result of applying the function
+        DataFrame, GroupBy or any value returned by terminal verbs
+            pandas DataFrames returned by ``other`` are wrapped as PipeFrame DataFrames.
 
         Raises
         ------
         PipeFrameTypeError
-            If other is not callable
-        RuntimeError
-            If the pipe operation fails
+            If ``other`` is not callable.
 
         Examples
         --------
         >>> df >> filter("x > 1") >> define(z="x + y")
         """
-        if not callable(other):
-            raise PipeFrameTypeError(
-                f"Pipe operator '>>' requires callable, got {type(other).__name__}"
-            )
+        return pipe(self, other)
 
-        result = other(self)
-
-        # Ensure we return a DataFrame or GroupBy if possible, but allow other
-        # types for terminal verbs (like shape, count, etc.)
-        if isinstance(result, DataFrame):
-            return result
-        if isinstance(result, pd.DataFrame):
-            return DataFrame(result)
-        if type(result).__name__ == "GroupBy":
-            return result
-
-        # Fallback for terminal verbs or other types
-        return result
-
-    def __getitem__(self, key: str | list[str] | slice) -> Union["DataFrame", Series]:
+    def __getitem__(self, key: str | list[str] | slice) -> DataFrame | Series:
         """
         Get item with enhanced error handling.
 
@@ -145,7 +131,7 @@ class DataFrame:
         if isinstance(key, list):
             invalid = [col for col in key if col not in self._data.columns]
             if invalid:
-                raise PipeFrameColumnError(f"Columns {invalid}", list(self._data.columns))
+                raise PipeFrameColumnError(invalid, list(self._data.columns))
             return DataFrame(self._data[key])
         return DataFrame(self._data[key])
 
@@ -156,6 +142,15 @@ class DataFrame:
                 "Column name must be string", expected_type=str, got_type=type(key)
             )
         self._data[key] = value
+
+    def __getattr__(self, name: str) -> Any:
+        """Fall back to pandas for anything PipeFrame does not wrap explicitly."""
+        return delegate(self, name)
+
+    def __dir__(self) -> list[str]:
+        return sorted(
+            set(super().__dir__()) | {n for n in dir(self._data) if not n.startswith("_")}
+        )
 
     def __len__(self) -> int:
         """Return number of rows."""
@@ -169,9 +164,21 @@ class DataFrame:
         """String representation for printing."""
         return self._data.__str__()
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         """Iterate over column names."""
         return iter(self._data)
+
+    def __contains__(self, column: object) -> bool:
+        """Return True if ``column`` is a column name."""
+        return column in self._data.columns
+
+    def _repr_html_(self) -> str | None:
+        """Rich HTML rendering in Jupyter notebooks."""
+        return self._data._repr_html_()
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray:
+        """Support ``np.asarray(df)``."""
+        return np.asarray(self._data, dtype=dtype)
 
     # ======================================================================
     # Properties
@@ -213,7 +220,7 @@ class DataFrame:
         return self._data.values
 
     @property
-    def T(self) -> "DataFrame":
+    def T(self) -> DataFrame:  # noqa: N802 - pandas API name
         """Transpose DataFrame."""
         return DataFrame(self._data.T)
 
@@ -246,7 +253,7 @@ class DataFrame:
         return self._data.copy()
 
     @classmethod
-    def from_pandas(cls, df: pd.DataFrame, copy: bool = False) -> "DataFrame":
+    def from_pandas(cls, df: pd.DataFrame, copy: bool = False) -> DataFrame:
         """
         Create PipeFrame DataFrame from pandas DataFrame.
 
@@ -287,7 +294,7 @@ class DataFrame:
         """
         return self._data.to_dict(orient=orient, into=into)
 
-    def copy(self, deep: bool = True) -> "DataFrame":
+    def copy(self, deep: bool = True) -> DataFrame:
         """
         Create a copy of this DataFrame.
 
@@ -344,7 +351,7 @@ class DataFrame:
         percentiles: list[float] | None = None,
         include: str | list[type] | None = None,
         exclude: str | list[type] | None = None,
-    ) -> "DataFrame":
+    ) -> DataFrame:
         """
         Generate descriptive statistics.
 
@@ -366,7 +373,7 @@ class DataFrame:
             self._data.describe(percentiles=percentiles, include=include, exclude=exclude)
         )
 
-    def head(self, n: int = 5) -> "DataFrame":
+    def head(self, n: int = 5) -> DataFrame:
         """
         Return first n rows.
 
@@ -382,7 +389,7 @@ class DataFrame:
         """
         return DataFrame(self._data.head(n))
 
-    def tail(self, n: int = 5) -> "DataFrame":
+    def tail(self, n: int = 5) -> DataFrame:
         """
         Return last n rows.
 
@@ -407,7 +414,7 @@ class DataFrame:
         random_state: int | np.random.RandomState | None = None,
         axis: int | None = None,
         ignore_index: bool = False,
-    ) -> "DataFrame":
+    ) -> DataFrame:
         """
         Return a random sample of items.
 
@@ -467,19 +474,19 @@ class DataFrame:
     # Missing Data Methods
     # ======================================================================
 
-    def isna(self) -> "DataFrame":
+    def isna(self) -> DataFrame:
         """Detect missing values."""
         return DataFrame(self._data.isna())
 
-    def isnull(self) -> "DataFrame":
+    def isnull(self) -> DataFrame:
         """Detect missing values (alias for isna)."""
         return self.isna()
 
-    def notna(self) -> "DataFrame":
+    def notna(self) -> DataFrame:
         """Detect non-missing values."""
         return DataFrame(self._data.notna())
 
-    def notnull(self) -> "DataFrame":
+    def notnull(self) -> DataFrame:
         """Detect non-missing values (alias for notna)."""
         return self.notna()
 
@@ -490,7 +497,7 @@ class DataFrame:
         thresh: int | None = None,
         subset: list[str] | None = None,
         inplace: bool = False,
-    ) -> Optional["DataFrame"]:
+    ) -> DataFrame | None:
         """
         Remove missing values.
 
@@ -515,7 +522,7 @@ class DataFrame:
         if subset:
             invalid = [col for col in subset if col not in self._data.columns]
             if invalid:
-                raise PipeFrameColumnError(f"Subset columns {invalid}", list(self._data.columns))
+                raise PipeFrameColumnError(invalid, list(self._data.columns))
 
         if inplace:
             self._data.dropna(axis=axis, how=how, thresh=thresh, subset=subset, inplace=True)
@@ -529,8 +536,8 @@ class DataFrame:
         axis: int | None = None,
         inplace: bool = False,
         limit: int | None = None,
-        downcast: dict | None = None,
-    ) -> Optional["DataFrame"]:
+        downcast: None = None,
+    ) -> DataFrame | None:
         """
         Fill missing values.
 
@@ -538,35 +545,25 @@ class DataFrame:
         ----------
         value : scalar, dict, Series, or DataFrame, optional
             Value to use to fill holes
-        method : {'backfill', 'bfill', 'pad', 'ffill', None}, default None
-            Method to use for filling holes
+        method : {'ffill', 'pad', 'bfill', 'backfill', None}, default None
+            Propagate the previous ('ffill') or next ('bfill') valid value.
+            Works on every supported pandas version (pandas 3 removed it).
         axis : {0 or 'index', 1 or 'columns'}, optional
             Axis along which to fill
         inplace : bool, default False
             Modify in place
         limit : int, optional
             Maximum number of consecutive NaN values to forward/backward fill
-        downcast : dict, optional
-            Dict of item->dtype to downcast
+        downcast : None
+            No longer supported by pandas; kept for signature compatibility.
 
         Returns
         -------
         DataFrame or None
             DataFrame with NA entries filled or None if inplace=True
         """
-        if inplace:
-            self._data.fillna(
-                value=value,
-                method=method,
-                axis=axis,
-                limit=limit,
-                downcast=downcast,
-                inplace=True,
-            )
-            return None
-        return DataFrame(
-            self._data.fillna(value=value, method=method, axis=axis, limit=limit, downcast=downcast)
-        )
+        result = fill_missing(self._data, value, method, axis, limit, inplace, downcast)
+        return None if inplace else DataFrame(result)
 
     def interpolate(
         self,
@@ -575,7 +572,7 @@ class DataFrame:
         limit: int | None = None,
         inplace: bool = False,
         **kwargs: Any,
-    ) -> Optional["DataFrame"]:
+    ) -> DataFrame | None:
         """
         Interpolate missing values.
 
@@ -719,7 +716,7 @@ class DataFrame:
         axis: int = 0,
         numeric_only: bool = True,
         interpolation: str = "linear",
-    ) -> Union["DataFrame", Series]:
+    ) -> DataFrame | Series:
         """Return values at the given quantile."""
         result = self._data.quantile(
             q=q, axis=axis, numeric_only=numeric_only, interpolation=interpolation
@@ -734,7 +731,7 @@ class DataFrame:
 
     def merge(
         self,
-        right: Union["DataFrame", pd.DataFrame],
+        right: DataFrame | pd.DataFrame,
         how: str = "inner",
         on: str | list[str] | None = None,
         left_on: str | list[str] | None = None,
@@ -743,7 +740,7 @@ class DataFrame:
         right_index: bool = False,
         suffixes: tuple = ("_x", "_y"),
         validate: str | None = None,
-    ) -> "DataFrame":
+    ) -> DataFrame:
         """
         Merge with another DataFrame.
 
@@ -789,13 +786,13 @@ class DataFrame:
 
     def join(
         self,
-        other: Union["DataFrame", pd.DataFrame],
+        other: DataFrame | pd.DataFrame,
         on: str | list[str] | None = None,
         how: str = "left",
         lsuffix: str = "",
         rsuffix: str = "",
         sort: bool = False,
-    ) -> "DataFrame":
+    ) -> DataFrame:
         """
         Join columns with other DataFrame.
 
@@ -827,11 +824,11 @@ class DataFrame:
 
     def concat(
         self,
-        *others: Union["DataFrame", pd.DataFrame],
+        *others: DataFrame | pd.DataFrame,
         axis: int = 0,
         ignore_index: bool = False,
         verify_integrity: bool = False,
-    ) -> "DataFrame":
+    ) -> DataFrame:
         """
         Concatenate with other DataFrames.
 
@@ -870,7 +867,7 @@ class DataFrame:
         na_position: str = "last",
         ignore_index: bool = False,
         key: Callable | None = None,
-    ) -> Optional["DataFrame"]:
+    ) -> DataFrame | None:
         """
         Sort by values.
 
@@ -899,7 +896,7 @@ class DataFrame:
         if isinstance(by, list):
             invalid = [col for col in by if col not in self._data.columns]
             if invalid:
-                raise PipeFrameColumnError(f"Sort columns {invalid}", list(self._data.columns))
+                raise PipeFrameColumnError(invalid, list(self._data.columns))
         elif by not in self._data.columns:
             raise PipeFrameColumnError(by, list(self._data.columns))
 
@@ -934,7 +931,7 @@ class DataFrame:
         sort_remaining: bool = True,
         ignore_index: bool = False,
         key: Callable | None = None,
-    ) -> Optional["DataFrame"]:
+    ) -> DataFrame | None:
         """Sort by index."""
         if inplace:
             self._data.sort_index(
@@ -968,7 +965,7 @@ class DataFrame:
         if subset:
             invalid = [col for col in subset if col not in self._data.columns]
             if invalid:
-                raise PipeFrameColumnError(f"Subset columns {invalid}", list(self._data.columns))
+                raise PipeFrameColumnError(invalid, list(self._data.columns))
         result = self._data.duplicated(subset=subset, keep=keep)
         return Series(result)
 
@@ -978,12 +975,12 @@ class DataFrame:
         keep: str = "first",
         inplace: bool = False,
         ignore_index: bool = False,
-    ) -> Optional["DataFrame"]:
+    ) -> DataFrame | None:
         """Remove duplicate rows."""
         if subset:
             invalid = [col for col in subset if col not in self._data.columns]
             if invalid:
-                raise PipeFrameColumnError(f"Subset columns {invalid}", list(self._data.columns))
+                raise PipeFrameColumnError(invalid, list(self._data.columns))
 
         if inplace:
             self._data.drop_duplicates(
@@ -1005,7 +1002,7 @@ class DataFrame:
         result_type: str | None = None,
         args: tuple = (),
         **kwargs: Any,
-    ) -> Union["DataFrame", Series]:
+    ) -> DataFrame | Series:
         """
         Apply a function along an axis.
 
@@ -1036,26 +1033,33 @@ class DataFrame:
             return DataFrame(result)
         return Series(result)
 
-    def applymap(self, func: Callable, na_action: str | None = None, **kwargs: Any) -> "DataFrame":
+    def map(
+        self, func: Callable[[Any], Any], na_action: str | None = None, **kwargs: Any
+    ) -> DataFrame:
         """
-        Apply a function elementwise.
+        Apply a function element-wise.
 
         Parameters
         ----------
         func : callable
-            Function to apply
+            Function to apply to every element
         na_action : {None, 'ignore'}, optional
-            How to handle NaN values
+            Use 'ignore' to propagate NaN values without passing them to ``func``
         **kwargs
-            Additional keyword arguments
+            Additional keyword arguments passed to ``func``
 
         Returns
         -------
         DataFrame
             Transformed DataFrame
         """
-        result = self._data.applymap(func, na_action=na_action, **kwargs)
-        return DataFrame(result)
+        return DataFrame(map_elements(self._data, func, na_action, **kwargs))
+
+    def applymap(
+        self, func: Callable[[Any], Any], na_action: str | None = None, **kwargs: Any
+    ) -> DataFrame:
+        """Alias of :meth:`map` (pandas renamed ``applymap`` to ``map``)."""
+        return self.map(func, na_action=na_action, **kwargs)
 
     def pipe(self, func: Callable, *args: Any, **kwargs: Any) -> Any:
         """
@@ -1122,7 +1126,7 @@ class DataFrame:
         if isinstance(by, list):
             invalid = [col for col in by if col not in self._data.columns]
             if invalid:
-                raise PipeFrameColumnError(f"GroupBy columns {invalid}", list(self._data.columns))
+                raise PipeFrameColumnError(invalid, list(self._data.columns))
         elif isinstance(by, str) and by not in self._data.columns:
             raise PipeFrameColumnError(by, list(self._data.columns))
 

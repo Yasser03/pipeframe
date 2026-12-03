@@ -6,26 +6,55 @@ This module provides functions for reshaping DataFrames, including:
 - Melting and stacking
 - Separating and uniting columns
 - Tidyr-style reshaping operations
+
+Every function works in a pipe (``df >> stack()``); functions that historically
+took the DataFrame as first argument (``pivot``, ``pivot_table``, ``stack``,
+``unstack``, ``transpose``) also still work when called eagerly
+(``stack(df)``).
 """
 
+from __future__ import annotations
+
+import warnings
 from collections.abc import Callable
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
+from .. import _compat
 from ..core.dataframe import DataFrame
-from ..exceptions import PipeFrameColumnError, PipeFrameValueError
+from ..core.verb import verb
+from ..exceptions import PipeFrameValueError
+from ._common import _check_columns, _frame
+
+_ROW_ID = "_pf_row_id"
+
+
+def _is_missing(value: Any) -> bool:
+    try:
+        return bool(pd.isna(value))
+    except (TypeError, ValueError):  # list-like cell
+        return False
+
+
+def _as_list(value: str | list[str] | None) -> list[str]:
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else list(value)
+
 
 # ============================================================================
 # Pivot Operations
 # ============================================================================
 
 
-def _pivot_wider_impl(
+@verb
+def pivot_wider(
     df: DataFrame | pd.DataFrame,
     id_cols: str | list[str] | None = None,
-    names_from: str | list[str] = None,
-    values_from: str | list[str] = None,
+    names_from: str | list[str] | None = None,
+    values_from: str | list[str] | None = None,
     values_fill: Any | None = None,
     names_sep: str = "_",
     names_prefix: str = "",
@@ -33,41 +62,26 @@ def _pivot_wider_impl(
     """
     Pivot data from long to wide format (tidyr-style).
 
-    Transform data so that names become column names and values populate
-    those columns.
-
     Parameters
     ----------
     df : DataFrame
         Input DataFrame (long format)
     id_cols : str or list of str, optional
-        Columns that identify observations (won't be pivoted)
+        Columns that identify observations. Defaults to every column not used
+        by ``names_from`` or ``values_from``.
     names_from : str or list of str
-        Column(s) whose values will become new column names
+        Column(s) whose values become new column names
     values_from : str or list of str
-        Column(s) whose values will fill the new columns
+        Column(s) whose values fill the new columns
     values_fill : scalar, optional
         Value to use for missing combinations
     names_sep : str, default '_'
-        Separator for column names when using multiple names_from
+        Separator for column names built from several columns
     names_prefix : str, default ''
-        Prefix to add to new column names
-
-    Returns
-    -------
-    DataFrame
-        Pivoted DataFrame (wide format)
-
-    Raises
-    ------
-    PipeFrameValueError
-        If required arguments are missing
-    PipeFrameColumnError
-        If specified columns don't exist
+        Prefix added to new column names
 
     Examples
     --------
-    >>> # Long format
     >>> df = DataFrame(
     ...     {
     ...         "id": [1, 1, 2, 2],
@@ -75,100 +89,49 @@ def _pivot_wider_impl(
     ...         "value": [170, 70, 180, 80],
     ...     }
     ... )
-    >>> # Convert to wide format
-    >>> wide = df >> pivot_wider(id_cols="id", names_from="measure", values_from="value")
-    >>> print(wide)
+    >>> df >> pivot_wider(id_cols="id", names_from="measure", values_from="value")
     #    id  height  weight
     # 0   1     170      70
     # 1   2     180      80
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
+    data = _frame(df, "pivot_wider")
     if names_from is None:
         raise PipeFrameValueError("names_from is required for pivot_wider")
     if values_from is None:
         raise PipeFrameValueError("values_from is required for pivot_wider")
 
-    # Validate columns exist
-    names_from_cols = [names_from] if isinstance(names_from, str) else names_from
-    values_from_cols = [values_from] if isinstance(values_from, str) else values_from
-
-    for col in names_from_cols + values_from_cols:
-        if col not in data.columns:
-            raise PipeFrameColumnError(col, list(data.columns))
-
-    if id_cols is not None:
-        id_cols_list = [id_cols] if isinstance(id_cols, str) else id_cols
-        for col in id_cols_list:
-            if col not in data.columns:
-                raise PipeFrameColumnError(col, list(data.columns))
+    names_cols = _as_list(names_from)
+    values_cols = _as_list(values_from)
+    if id_cols is None:
+        used = set(names_cols) | set(values_cols)
+        id_list = [col for col in data.columns if col not in used]
     else:
-        # Use all columns except names_from and values_from as id_cols
-        id_cols_list = [
-            col
-            for col in data.columns
-            if col not in names_from_cols and col not in values_from_cols
-        ]
+        id_list = _as_list(id_cols)
+    _check_columns(data, names_cols + values_cols + id_list)
 
-    # Perform pivot
     result = data.pivot(
-        index=id_cols_list if id_cols_list else None,
-        columns=names_from_cols if len(names_from_cols) == 1 else names_from_cols,
-        values=values_from_cols if len(values_from_cols) == 1 else values_from_cols,
+        index=id_list or None,
+        columns=names_cols[0] if len(names_cols) == 1 else names_cols,
+        values=values_cols[0] if len(values_cols) == 1 else values_cols,
     )
 
-    # Handle column names
     if isinstance(result.columns, pd.MultiIndex):
-        # Flatten multi-index columns
-        result.columns = [names_sep.join(map(str, col)).strip() for col in result.columns.values]
-
-    # Add prefix if specified
+        result.columns = [names_sep.join(map(str, col)).strip() for col in result.columns]
     if names_prefix:
-        result.columns = [names_prefix + str(col) for col in result.columns]
-
-    # Fill missing values
+        result.columns = [f"{names_prefix}{col}" for col in result.columns]
+    result.columns.name = None
     if values_fill is not None:
         result = result.fillna(values_fill)
 
-    # Reset index to make id_cols regular columns
-    result = result.reset_index()
-
-    return DataFrame(result)
+    return DataFrame(result.reset_index() if id_list else result.reset_index(drop=True))
 
 
-def pivot_wider(
-    id_cols: str | list[str] | None = None,
-    names_from: str | list[str] = None,
-    values_from: str | list[str] = None,
-    values_fill: Any | None = None,
-    names_sep: str = "_",
-    names_prefix: str = "",
-) -> Callable:
-    """
-    Pivot data from long to wide format - curry-friendly wrapper for pipe operator.
-
-    Returns
-    -------
-    Callable
-        Function that takes a DataFrame and applies pivot_wider
-
-    Examples
-    --------
-    >>> df >> pivot_wider(id_cols="id", names_from="measure", values_from="value")
-    """
-    return lambda df: _pivot_wider_impl(
-        df, id_cols, names_from, values_from, values_fill, names_sep, names_prefix
-    )
-
-
-def _pivot_longer_impl(
+@verb
+def pivot_longer(
     df: DataFrame | pd.DataFrame,
     cols: str | list[str] | None = None,
     cols_vary: str = "fastest",
-    names_to: str = "variable",
+    names_to: str | list[str] = "variable",
     values_to: str = "value",
     names_prefix: str = "",
     names_sep: str | None = None,
@@ -178,127 +141,95 @@ def _pivot_longer_impl(
     """
     Pivot data from wide to long format (tidyr-style).
 
-    Transform data so that column names become values in a new column
-    and the column values go into another new column.
-
     Parameters
     ----------
     df : DataFrame
         Input DataFrame (wide format)
     cols : str, list of str, or None
-        Columns to pivot into longer format. If None, uses all numeric columns.
-    cols_vary : str, default 'fastest'
-        How to vary column order in output
-    names_to : str, default 'variable'
-        Name of new column containing old column names
+        Columns to pivot. If None, uses all numeric columns.
+    cols_vary : {'fastest', 'slowest'}, default 'fastest'
+        'fastest' keeps the values of each input row together; 'slowest'
+        keeps the values of each pivoted column together.
+    names_to : str or list of str, default 'variable'
+        Name of the new column holding the old column names. Give a list
+        together with ``names_sep`` or ``names_pattern`` to split names into
+        several columns.
     values_to : str, default 'value'
-        Name of new column containing values
+        Name of the new column holding the values
     names_prefix : str, default ''
-        Prefix to remove from column names
+        Prefix removed from the old column names
     names_sep : str, optional
-        Separator to split column names
+        Separator used to split column names into ``names_to`` columns
     names_pattern : str, optional
-        Regex pattern to extract from column names
+        Regex with one capture group per ``names_to`` column
     values_drop_na : bool, default False
-        Drop rows with NA values
-
-    Returns
-    -------
-    DataFrame
-        Pivoted DataFrame (long format)
+        Drop rows whose value is missing
 
     Examples
     --------
-    >>> # Wide format
     >>> df = DataFrame({"id": [1, 2], "height": [170, 180], "weight": [70, 80]})
-    >>> # Convert to long format
-    >>> long = df >> pivot_longer(cols=["height", "weight"], names_to="measure", values_to="value")
-    >>> print(long)
-    #    id  measure  value
-    # 0   1   height    170
-    # 1   1   weight     70
-    # 2   2   height    180
-    # 3   2   weight     80
+    >>> df >> pivot_longer(cols=["height", "weight"], names_to="measure", values_to="value")
+    #    id measure  value
+    # 0   1  height    170
+    # 1   1  weight     70
+    # 2   2  height    180
+    # 3   2  weight     80
+    >>> scores = DataFrame({"id": [1], "math_2023": [90], "math_2024": [95]})
+    >>> scores >> pivot_longer(
+    ...     cols=["math_2023", "math_2024"], names_to=["subject", "year"], names_sep="_"
+    ... )
     """
-    if isinstance(df, DataFrame):
-        data = df._data.copy()
-    else:
-        data = df.copy()
+    data = _frame(df, "pivot_longer")
+    if cols_vary not in ("fastest", "slowest"):
+        raise PipeFrameValueError("cols_vary must be 'fastest' or 'slowest'")
+    if names_sep is not None and names_pattern is not None:
+        raise PipeFrameValueError("Use either names_sep or names_pattern, not both")
 
-    # Determine columns to pivot
-    if cols is None:
-        # Use all numeric columns
-        cols = data.select_dtypes(include=["number"]).columns.tolist()
-    elif isinstance(cols, str):
-        cols = [cols]
-
-    # Validate columns exist
-    for col in cols:
-        if col not in data.columns:
-            raise PipeFrameColumnError(col, list(data.columns))
-
-    # Get id columns (columns not being pivoted)
-    id_vars = [col for col in data.columns if col not in cols]
-
-    # Remove prefix from column names if specified
-    if names_prefix:
-        col_rename = {
-            col: col.replace(names_prefix, "", 1) for col in cols if col.startswith(names_prefix)
-        }
-        data = data.rename(columns=col_rename)
-        cols = [col_rename.get(col, col) for col in cols]
-
-    # Perform melt
-    result = pd.melt(
-        data,
-        id_vars=id_vars if id_vars else None,
-        value_vars=cols,
-        var_name=names_to,
-        value_name=values_to,
+    value_cols = (
+        data.select_dtypes(include="number").columns.tolist() if cols is None else _as_list(cols)
     )
+    _check_columns(data, value_cols)
+    id_vars = [col for col in data.columns if col not in value_cols]
 
-    # Drop NA values if requested
+    renamed = {
+        col: col[len(names_prefix) :]
+        for col in value_cols
+        if names_prefix and isinstance(col, str) and col.startswith(names_prefix)
+    }
+    work = data.rename(columns=renamed).assign(**{_ROW_ID: np.arange(len(data))})
+    value_cols = [renamed.get(col, col) for col in value_cols]
+
+    split = names_sep is not None or names_pattern is not None
+    var_name = _ROW_ID + "_name" if split else str(names_to)
+    result = work.melt(
+        id_vars=[*id_vars, _ROW_ID], value_vars=value_cols, var_name=var_name, value_name=values_to
+    )
+    if cols_vary == "fastest":
+        result = result.sort_values(_ROW_ID, kind="stable")
+
+    if split:
+        targets = _as_list(names_to)
+        names = result[var_name].astype(str)
+        if names_sep is not None:
+            parts = names.str.split(names_sep, n=len(targets) - 1, expand=True, regex=False)
+        else:
+            parts = names.str.extract(names_pattern)
+        if parts.shape[1] != len(targets):
+            raise PipeFrameValueError(
+                f"names_to has {len(targets)} names but the column names split into "
+                f"{parts.shape[1]} pieces"
+            )
+        for position, target in enumerate(targets):
+            result[target] = parts.iloc[:, position].to_numpy()
+        result = result[[*id_vars, _ROW_ID, *targets, values_to]]
+
     if values_drop_na:
         result = result.dropna(subset=[values_to])
 
-    return DataFrame(result)
+    return DataFrame(result.drop(columns=_ROW_ID).reset_index(drop=True))
 
 
-def pivot_longer(
-    cols: str | list[str] | None = None,
-    cols_vary: str = "fastest",
-    names_to: str = "variable",
-    values_to: str = "value",
-    names_prefix: str = "",
-    names_sep: str | None = None,
-    names_pattern: str | None = None,
-    values_drop_na: bool = False,
-) -> Callable:
-    """
-    Pivot data from wide to long format - curry-friendly wrapper for pipe operator.
-
-    Returns
-    -------
-    Callable
-        Function that takes a DataFrame and applies pivot_longer
-
-    Examples
-    --------
-    >>> df >> pivot_longer(cols=["Q1", "Q2"], names_to="quarter", values_to="sales")
-    """
-    return lambda df: _pivot_longer_impl(
-        df,
-        cols,
-        cols_vary,
-        names_to,
-        values_to,
-        names_prefix,
-        names_sep,
-        names_pattern,
-        values_drop_na,
-    )
-
-
+@verb
 def pivot(
     df: DataFrame | pd.DataFrame,
     index: str | list[str] | None = None,
@@ -308,50 +239,23 @@ def pivot(
     """
     Pivot DataFrame (pandas-style).
 
-    Reshape data based on column values.
-
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-    index : str or list of str, optional
-        Column(s) to use for index
-    columns : str or list of str, optional
-        Column(s) to use for columns
-    values : str or list of str, optional
-        Column(s) to use for values
-
-    Returns
-    -------
-    DataFrame
-        Pivoted DataFrame
-
     Examples
     --------
-    >>> df = DataFrame(
-    ...     {
-    ...         "date": ["2024-01", "2024-01", "2024-02", "2024-02"],
-    ...         "type": ["A", "B", "A", "B"],
-    ...         "value": [10, 20, 30, 40],
-    ...     }
-    ... )
-    >>> pivoted = df >> pivot(index="date", columns="type", values="value")
+    >>> df >> pivot(index="date", columns="type", values="value")
+    >>> pivot(df, index="date", columns="type", values="value")  # eager form
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
-    result = data.pivot(index=index, columns=columns, values=values)
+    result = _frame(df, "pivot").pivot(index=index, columns=columns, values=values)
+    result.columns.name = None
     return DataFrame(result.reset_index())
 
 
+@verb
 def pivot_table(
     df: DataFrame | pd.DataFrame,
     values: str | list[str] | None = None,
     index: str | list[str] | None = None,
     columns: str | list[str] | None = None,
-    aggfunc: str | list[str] | Callable = "mean",
+    aggfunc: str | list[str] | Callable[..., Any] = "mean",
     fill_value: Any | None = None,
     margins: bool = False,
     dropna: bool = True,
@@ -360,53 +264,12 @@ def pivot_table(
     """
     Create a pivot table with aggregation.
 
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-    values : str or list of str, optional
-        Column(s) to aggregate
-    index : str or list of str, optional
-        Column(s) for index
-    columns : str or list of str, optional
-        Column(s) for columns
-    aggfunc : str, list, or callable, default 'mean'
-        Aggregation function(s)
-    fill_value : scalar, optional
-        Value to replace missing values
-    margins : bool, default False
-        Add row/column margins (subtotals)
-    dropna : bool, default True
-        Do not include NA values
-    margins_name : str, default 'All'
-        Name of margin row/column
-
-    Returns
-    -------
-    DataFrame
-        Pivot table
-
     Examples
     --------
-    >>> df = DataFrame(
-    ...     {
-    ...         "date": ["2024-01", "2024-01", "2024-02", "2024-02"],
-    ...         "category": ["A", "B", "A", "B"],
-    ...         "sales": [100, 150, 200, 250],
-    ...         "units": [10, 15, 20, 25],
-    ...     }
-    ... )
-    >>> table = df >> pivot_table(
-    ...     values=["sales", "units"], index="date", columns="category", aggfunc="sum"
-    ... )
+    >>> df >> pivot_table(values="sales", index="date", columns="category", aggfunc="sum")
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
     result = pd.pivot_table(
-        data,
+        _frame(df, "pivot_table"),
         values=values,
         index=index,
         columns=columns,
@@ -415,8 +278,8 @@ def pivot_table(
         margins=margins,
         dropna=dropna,
         margins_name=margins_name,
+        observed=False,
     )
-
     return DataFrame(result.reset_index())
 
 
@@ -425,7 +288,8 @@ def pivot_table(
 # ============================================================================
 
 
-def _melt_impl(
+@verb
+def melt(
     df: DataFrame | pd.DataFrame,
     id_vars: str | list[str] | None = None,
     value_vars: str | list[str] | None = None,
@@ -435,42 +299,15 @@ def _melt_impl(
     ignore_index: bool = True,
 ) -> DataFrame:
     """
-    Unpivot DataFrame from wide to long format.
-
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-    id_vars : str or list of str, optional
-        Column(s) to use as identifier variables
-    value_vars : str or list of str, optional
-        Column(s) to unpivot. If None, uses all columns not in id_vars.
-    var_name : str, default 'variable'
-        Name for variable column
-    value_name : str, default 'value'
-        Name for value column
-    col_level : int or str, optional
-        Level to melt if columns are MultiIndex
-    ignore_index : bool, default True
-        Ignore index
-
-    Returns
-    -------
-    DataFrame
-        Melted DataFrame
+    Unpivot DataFrame from wide to long format (pandas ``melt`` semantics).
 
     Examples
     --------
     >>> df = DataFrame({"id": [1, 2], "A": [10, 20], "B": [30, 40]})
-    >>> melted = df >> melt(id_vars="id", var_name="letter", value_name="number")
+    >>> df >> melt(id_vars="id", var_name="letter", value_name="number")
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
     result = pd.melt(
-        data,
+        _frame(df, "melt"),
         id_vars=id_vars,
         value_vars=value_vars,
         var_name=var_name,
@@ -478,107 +315,43 @@ def _melt_impl(
         col_level=col_level,
         ignore_index=ignore_index,
     )
-
     return DataFrame(result)
-
-
-def melt(
-    id_vars: str | list[str] | None = None,
-    value_vars: str | list[str] | None = None,
-    var_name: str = "variable",
-    value_name: str = "value",
-    col_level: int | str | None = None,
-    ignore_index: bool = True,
-) -> Callable:
-    """
-    Unpivot DataFrame from wide to long format - curry-friendly wrapper for pipe operator.
-
-    Returns
-    -------
-    Callable
-        Function that takes a DataFrame and applies melt
-
-    Examples
-    --------
-    >>> df >> melt(id_vars="id", var_name="letter", value_name="number")
-    """
-    return lambda df: _melt_impl(
-        df, id_vars, value_vars, var_name, value_name, col_level, ignore_index
-    )
 
 
 # Alias for tidyr compatibility
 gather = melt
 
 
+@verb
 def stack(
-    df: DataFrame | pd.DataFrame, level: int | str | list = -1, dropna: bool = True
+    df: DataFrame | pd.DataFrame, level: int | str | list[Any] = -1, dropna: bool = True
 ) -> DataFrame:
     """
     Stack DataFrame columns into rows.
 
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-    level : int, str, or list, default -1
-        Level(s) to stack
-    dropna : bool, default True
-        Drop rows with missing values
-
-    Returns
-    -------
-    DataFrame
-        Stacked DataFrame
-
     Examples
     --------
-    >>> df = DataFrame({"A": [1, 2], "B": [3, 4]})
-    >>> stacked = df >> stack()
+    >>> DataFrame({"A": [1, 2], "B": [3, 4]}) >> stack()
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
-    result = data.stack(level=level, dropna=dropna)
-    return DataFrame(result.reset_index())
+    return DataFrame(_compat.stack(_frame(df, "stack"), level=level, dropna=dropna).reset_index())
 
 
+@verb
 def unstack(
     df: DataFrame | pd.DataFrame,
-    level: int | str | list = -1,
+    level: int | str | list[Any] = -1,
     fill_value: Any | None = None,
 ) -> DataFrame:
     """
-    Unstack DataFrame rows into columns.
-
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-    level : int, str, or list, default -1
-        Level(s) to unstack
-    fill_value : scalar, optional
-        Value to use for missing values
-
-    Returns
-    -------
-    DataFrame
-        Unstacked DataFrame
+    Unstack the innermost index level into columns.
 
     Examples
     --------
-    >>> # Reverse of stack operation
-    >>> unstacked = stacked >> unstack()
+    >>> stacked >> unstack()
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
-    result = data.unstack(level=level, fill_value=fill_value)
-    return DataFrame(result.reset_index())
+    return DataFrame(
+        _frame(df, "unstack").unstack(level=level, fill_value=fill_value).reset_index()
+    )
 
 
 # Alias for tidyr compatibility
@@ -590,7 +363,8 @@ spread = pivot_wider
 # ============================================================================
 
 
-def _separate_impl(
+@verb
+def separate(
     df: DataFrame | pd.DataFrame,
     col: str,
     into: list[str],
@@ -603,8 +377,6 @@ def _separate_impl(
     """
     Separate one column into multiple columns (tidyr-style).
 
-    Split a single column into multiple columns based on a separator.
-
     Parameters
     ----------
     df : DataFrame
@@ -614,119 +386,67 @@ def _separate_impl(
     into : list of str
         Names of new columns
     sep : str, default r'\\s+'
-        Separator (regex pattern)
+        Separator (regex when longer than one character)
     remove : bool, default True
         Remove original column
     convert : bool, default False
-        Convert column types
+        Convert columns whose values are all numeric to numbers
     extra : {'warn', 'drop', 'merge'}, default 'warn'
-        How to handle extra values
-    fill : {'warn', 'right', 'left'}, default 'warn'
-        How to handle missing values
-
-    Returns
-    -------
-    DataFrame
-        DataFrame with separated columns
-
-    Raises
-    ------
-    PipeFrameColumnError
-        If column doesn't exist
+        Too many pieces: warn and drop, drop silently, or keep the remainder
+        (unsplit) in the last column
+    fill : {'warn', 'right'}, default 'warn'
+        Too few pieces: warn and fill with missing values on the right, or do
+        so silently
 
     Examples
     --------
     >>> df = DataFrame({"name": ["John Doe", "Jane Smith", "Bob Jones"]})
-    >>> separated = df >> separate("name", into=["first", "last"], sep=" ")
-    >>> print(separated)
-    #    first   last
-    # 0   John    Doe
-    # 1   Jane  Smith
-    # 2    Bob  Jones
+    >>> df >> separate("name", into=["first", "last"], sep=" ")
+    #   first   last
+    # 0  John    Doe
+    # 1  Jane  Smith
+    # 2   Bob  Jones
     """
-    if isinstance(df, DataFrame):
-        result = df._data.copy()
+    result = _frame(df, "separate").copy()
+    _check_columns(result, [col])
+    if extra not in ("warn", "drop", "merge"):
+        raise PipeFrameValueError("extra must be 'warn', 'drop' or 'merge'")
+
+    text = result[col].astype("string")
+    if extra == "merge":
+        pieces = text.str.split(sep, n=len(into) - 1, expand=True)
     else:
-        result = df.copy()
-
-    if col not in result.columns:
-        raise PipeFrameColumnError(col, list(result.columns))
-
-    # Split the column
-    split_data = result[col].str.split(sep, expand=True)
-
-    # Handle extra columns
-    if split_data.shape[1] > len(into):
-        if extra == "warn":
-            import warnings
-
-            warnings.warn(f"More values than expected columns. Using first {len(into)} values.")
-            split_data = split_data.iloc[:, : len(into)]
-        elif extra == "drop":
-            split_data = split_data.iloc[:, : len(into)]
-        elif extra == "merge":
-            # Merge extra columns into the last column
-            for i in range(len(into), split_data.shape[1]):
-                split_data.iloc[:, len(into) - 1] = (
-                    split_data.iloc[:, len(into) - 1].astype(str)
-                    + sep
-                    + split_data.iloc[:, i].astype(str)
+        pieces = text.str.split(sep, expand=True)
+        if pieces.shape[1] > len(into):
+            if extra == "warn":
+                warnings.warn(
+                    f"separate(): more pieces than columns in {into}; extra pieces dropped",
+                    stacklevel=2,
                 )
-            split_data = split_data.iloc[:, : len(into)]
+            pieces = pieces.iloc[:, : len(into)]
 
-    # Handle missing columns
-    elif split_data.shape[1] < len(into):
+    if pieces.shape[1] < len(into):
         if fill == "warn":
-            import warnings
+            warnings.warn(
+                f"separate(): fewer pieces than columns in {into}; filling with missing values",
+                stacklevel=2,
+            )
+        for position in range(pieces.shape[1], len(into)):
+            pieces[position] = pd.NA
 
-            warnings.warn("Fewer values than expected columns. Filling with None.")
-        # Add missing columns
-        for i in range(split_data.shape[1], len(into)):
-            split_data[i] = None
-
-    # Set column names
-    split_data.columns = into
-
-    # Convert types if requested
-    if convert:
-        split_data = split_data.apply(pd.to_numeric, errors="ignore")
-
-    # Add new columns to result
+    pieces.columns = into
     for new_col in into:
-        result[new_col] = split_data[new_col].values
+        values = [None if _is_missing(v) else v for v in pieces[new_col]]
+        series = pd.Series(values, index=result.index, dtype=object)
+        result[new_col] = _compat.to_numeric_if_possible(series) if convert else series
 
-    # Remove original column if requested
-    if remove:
+    if remove and col not in into:
         result = result.drop(columns=[col])
-
     return DataFrame(result)
 
 
-def separate(
-    col: str,
-    into: list[str],
-    sep: str = r"\s+",
-    remove: bool = True,
-    convert: bool = False,
-    extra: str = "warn",
-    fill: str = "warn",
-) -> Callable:
-    """
-    Separate one column into multiple columns - curry-friendly wrapper for pipe operator.
-
-    Returns
-    -------
-    Callable
-        Function that takes a DataFrame and applies separate
-
-    Examples
-    --------
-    >>> df >> separate("full_name", into=["first", "last"], sep=" ")
-    """
-    return lambda df: _separate_impl(df, col, into, sep, remove, convert, extra, fill)
-
-
-def _unite_impl(
+@verb
+def unite(
     df: DataFrame | pd.DataFrame,
     col: str,
     columns: list[str],
@@ -737,88 +457,30 @@ def _unite_impl(
     """
     Unite multiple columns into one (tidyr-style).
 
-    Combine multiple columns into a single column with a separator.
-
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-    col : str
-        Name of new united column
-    columns : list of str
-        Columns to unite
-    sep : str, default '_'
-        Separator to use
-    remove : bool, default True
-        Remove original columns
-    na_rm : bool, default False
-        Remove NA values before uniting
-
-    Returns
-    -------
-    DataFrame
-        DataFrame with united column
-
-    Raises
-    ------
-    PipeFrameColumnError
-        If any specified column doesn't exist
+    Missing values are written as ``'nan'`` unless ``na_rm=True`` skips them.
 
     Examples
     --------
-    >>> df = DataFrame({"year": [2024, 2024, 2024], "month": [1, 2, 3], "day": [15, 20, 10]})
-    >>> united = df >> unite("date", ["year", "month", "day"], sep="-")
-    >>> print(united)
-    #          date
+    >>> df = DataFrame({"year": [2024, 2024], "month": [1, 2], "day": [15, 20]})
+    >>> df >> unite("date", ["year", "month", "day"], sep="-")
+    #         date
     # 0  2024-1-15
     # 1  2024-2-20
-    # 2   2024-3-10
     """
-    if isinstance(df, DataFrame):
-        result = df._data.copy()
-    else:
-        result = df.copy()
+    result = _frame(df, "unite").copy()
+    _check_columns(result, list(columns))
 
-    # Validate columns exist
-    for column in columns:
-        if column not in result.columns:
-            raise PipeFrameColumnError(column, list(result.columns))
-
-    # Unite columns
+    rows = result[columns].itertuples(index=False, name=None)
     if na_rm:
-        # Remove NA values before uniting
-        result[col] = result[columns].apply(lambda row: sep.join(row.dropna().astype(str)), axis=1)
+        united = [sep.join(str(v) for v in row if not _is_missing(v)) for row in rows]
     else:
-        # Include NA values (as string "nan")
-        result[col] = result[columns].astype(str).apply(lambda row: sep.join(row), axis=1)
+        united = [sep.join("nan" if _is_missing(v) else str(v) for v in row) for row in rows]
+    values = pd.Series(united, index=result.index, dtype=object)
 
-    # Remove original columns if requested
     if remove:
-        result = result.drop(columns=columns)
-
+        result = result.drop(columns=[c for c in columns if c != col])
+    result[col] = values
     return DataFrame(result)
-
-
-def unite(
-    col: str,
-    columns: list[str],
-    sep: str = "_",
-    remove: bool = True,
-    na_rm: bool = False,
-) -> Callable:
-    """
-    Unite multiple columns into one - curry-friendly wrapper for pipe operator.
-
-    Returns
-    -------
-    Callable
-        Function that takes a DataFrame and applies unite
-
-    Examples
-    --------
-    >>> df >> unite("date", ["year", "month", "day"], sep="-")
-    """
-    return lambda df: _unite_impl(df, col, columns, sep, remove, na_rm)
 
 
 # ============================================================================
@@ -826,28 +488,13 @@ def unite(
 # ============================================================================
 
 
+@verb
 def transpose(df: DataFrame | pd.DataFrame) -> DataFrame:
     """
     Transpose DataFrame (swap rows and columns).
 
-    Parameters
-    ----------
-    df : DataFrame
-        Input DataFrame
-
-    Returns
-    -------
-    DataFrame
-        Transposed DataFrame
-
     Examples
     --------
-    >>> df = DataFrame({"A": [1, 2, 3], "B": [4, 5, 6]})
-    >>> transposed = df >> transpose()
+    >>> DataFrame({"A": [1, 2, 3], "B": [4, 5, 6]}) >> transpose()
     """
-    if isinstance(df, DataFrame):
-        data = df._data
-    else:
-        data = df
-
-    return DataFrame(data.T)
+    return DataFrame(_frame(df, "transpose").T)

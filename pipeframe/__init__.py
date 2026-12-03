@@ -16,6 +16,11 @@ Basic usage:
     ...     >> arrange("-avg_income")
     ... )
 
+Reusable pipelines:
+    >>> clean = filter("revenue > 0") >> define(margin="profit / revenue")
+    >>> df >> clean  # PipeFrame DataFrame
+    >>> pandas_df >> clean  # plain pandas DataFrames work too
+
 Core verbs:
     define()    : Create or modify columns
     filter()    : Filter rows based on conditions
@@ -27,7 +32,13 @@ Core verbs:
     distinct()  : Get unique rows
 """
 
-__version__ = "0.2.1"
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    __version__ = version("pipeframe")
+except PackageNotFoundError:  # pragma: no cover - running from a source checkout
+    __version__ = "0.0.0+unknown"
+
 __author__ = "PipeFrame Team"
 __email__ = "team@pipeframe.dev"
 __license__ = "MIT"
@@ -36,6 +47,7 @@ __license__ = "MIT"
 from .core.dataframe import DataFrame
 from .core.index import Index
 from .core.series import Series
+from .core.verb import Pipeline, Verb, verb
 
 # I/O operations
 from .io.readers import (
@@ -90,6 +102,7 @@ from .verbs.manipulate import (
     shape,
     slice_rows,
     starts_with,
+    summarise,
     summarize,
     tail,
     ungroup,
@@ -117,6 +130,10 @@ __all__ = [
     "DataFrame",
     "Series",
     "Index",
+    # Pipelines
+    "Verb",
+    "Pipeline",
+    "verb",
     # Version info
     "__version__",
     # Manipulation verbs
@@ -128,6 +145,7 @@ __all__ = [
     "arrange",
     "group_by",
     "summarize",
+    "summarise",
     "head",
     "tail",
     "shape",

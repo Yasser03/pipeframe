@@ -6,6 +6,7 @@ Author: Dr. Yasser Mustafa
 """
 
 import numpy as np
+import pandas as pd
 
 from pipeframe import *
 
@@ -15,7 +16,7 @@ n_sales = 1000
 
 sales = DataFrame(
     {
-        "date": pd.date_range("2024-01-01", periods=n_sales, freq="H"),
+        "date": pd.date_range("2024-01-01", periods=n_sales, freq="h"),
         "product": np.random.choice(["Widget", "Gadget", "Doohickey", "Thingamajig"], n_sales),
         "region": np.random.choice(["North", "South", "East", "West"], n_sales),
         "quantity": np.random.randint(1, 20, n_sales),
@@ -38,7 +39,7 @@ analysis = (
         margin="profit / revenue * 100",
         # Extract time components
         month="date.dt.month",
-        day_of_week="date.dt.dayofweek",
+        day_of_week="date.dt.day_of_week",
         hour="date.dt.hour",
     )
     >> filter("revenue > 0")  # Ensure valid sales

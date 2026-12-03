@@ -15,7 +15,7 @@ Supported formats:
 - HTML tables
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pandas as pd
@@ -77,7 +77,7 @@ def read_csv(
     parse_dates : bool, list, or dict, default False
         Parse date columns
     date_parser : callable, optional
-        Function to parse dates
+        Deprecated by pandas (removed in pandas 3); prefer ``date_format``
     **kwargs
         Additional arguments passed to pandas.read_csv
 
@@ -100,8 +100,8 @@ def read_csv(
     try:
         result = pd.read_csv(
             filepath_or_buffer,
-            sep=sep,
-            delimiter=delimiter,
+            # pandas 3 rejects sep and delimiter together, even if delimiter is None.
+            sep=sep if delimiter is None else delimiter,
             header=header,
             names=names,
             index_col=index_col,
@@ -112,7 +112,9 @@ def read_csv(
             na_values=na_values,
             encoding=encoding,
             parse_dates=parse_dates,
-            date_parser=date_parser,
+            # date_parser is deprecated in pandas 2 and removed in pandas 3:
+            # only forward it when the caller actually used it.
+            **({"date_parser": date_parser} if date_parser is not None else {}),
             **kwargs,
         )
         return DataFrame(result)
@@ -320,8 +322,9 @@ def read_json(
             typ=typ,
             dtype=dtype,
             convert_axes=convert_axes,
-            convert_dates=convert_dates,
-            keep_default_dates=keep_default_dates,
+            # pandas 3.1 deprecates these keywords: forward them only when changed.
+            **({"convert_dates": convert_dates} if convert_dates is not True else {}),
+            **({"keep_default_dates": keep_default_dates} if not keep_default_dates else {}),
             precise_float=precise_float,
             date_unit=date_unit,
             encoding=encoding,
@@ -461,7 +464,7 @@ def read_sql(
     columns: list[str] | None = None,
     chunksize: int | None = None,
     **kwargs: Any,
-) -> DataFrame:
+) -> DataFrame | Iterator[DataFrame]:
     """
     Read SQL query or table into DataFrame.
 
@@ -540,7 +543,7 @@ def read_sql_table(
     columns: list[str] | None = None,
     chunksize: int | None = None,
     **kwargs: Any,
-) -> DataFrame:
+) -> DataFrame | Iterator[DataFrame]:
     """
     Read SQL database table into DataFrame.
 
@@ -605,7 +608,7 @@ def read_sql_query(
     parse_dates: list | dict | None = None,
     chunksize: int | None = None,
     **kwargs: Any,
-) -> DataFrame:
+) -> DataFrame | Iterator[DataFrame]:
     """
     Read SQL query into DataFrame.
 

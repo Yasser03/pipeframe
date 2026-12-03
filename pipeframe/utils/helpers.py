@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 
 from ..core.dataframe import DataFrame
+from ..core.verb import Pipeline, Verb, pipe
 
 # ============================================================================
 # Decorators
@@ -35,9 +36,9 @@ def timer(func: Callable) -> Callable:
 
     @wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        start = time.time()
+        start = time.perf_counter()
         result = func(*args, **kwargs)
-        elapsed = time.time() - start
+        elapsed = time.perf_counter() - start
         print(f"⏱️  {func.__name__} took {elapsed:.3f}s")
         return result
 
@@ -65,7 +66,7 @@ def catch_empty(default: Any = None) -> Callable:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             result = func(*args, **kwargs)
             if isinstance(result, DataFrame) and result.empty:
-                warnings.warn(f"{func.__name__} returned empty DataFrame")
+                warnings.warn(f"{func.__name__} returned empty DataFrame", stacklevel=2)
                 return default
             return result
 
@@ -141,7 +142,7 @@ class Snapshot:
         """Initialize snapshot tracker."""
         self._snapshots: dict[str, DataFrame] = {}
 
-    def capture(self, name: str) -> Callable:
+    def capture(self, name: str) -> Verb:
         """
         Create a capture function for use in pipes.
 
@@ -161,7 +162,7 @@ class Snapshot:
             self._snapshots[name] = result.copy()
             return result
 
-        return _capture
+        return Verb(_capture, "snapshot.capture", (name,))
 
     def get(self, name: str) -> DataFrame | None:
         """Get a snapshot by name."""
@@ -234,23 +235,30 @@ def profile_pipeline(df: DataFrame, *operations: Callable, verbose: bool = True)
     ...     df, filter("age > 30"), group_by("dept"), summarize(avg="mean(salary)")
     ... )
     """
-    result = df
-    total_time = 0
+    steps = [step for op in operations for step in (op.steps if isinstance(op, Pipeline) else [op])]
+    result: Any = df
+    total_time = 0.0
 
-    for i, op in enumerate(operations, 1):
-        start = time.time()
-        result = result >> op
-        elapsed = time.time() - start
+    for i, op in enumerate(steps, 1):
+        start = time.perf_counter()
+        result = pipe(result, op)
+        elapsed = time.perf_counter() - start
         total_time += elapsed
 
         if verbose:
-            op_name = getattr(op, "__name__", f"operation_{i}")
-            print(f"  Step {i} ({op_name}): {elapsed:.3f}s")
+            print(f"  Step {i} {_describe(op)}: {elapsed:.3f}s")
 
     if verbose:
         print(f"  Total: {total_time:.3f}s")
 
     return result
+
+
+def _describe(op: Callable[..., Any]) -> str:
+    """Readable name of a pipeline step: verbs describe themselves."""
+    if isinstance(op, Verb):
+        return repr(op)
+    return getattr(op, "__name__", type(op).__name__)
 
 
 # ============================================================================
@@ -296,9 +304,9 @@ def check_data_quality(df: DataFrame, checks: dict[str, Callable] | None = None)
     for name, check in all_checks.items():
         try:
             results[name] = bool(check(data))
-        except Exception as e:
+        except Exception as e:  # noqa: PERF203 - each check is independent
             results[name] = False
-            warnings.warn(f"Check '{name}' failed: {e}")
+            warnings.warn(f"Check '{name}' failed: {e}", stacklevel=2)
 
     return results
 
@@ -342,7 +350,7 @@ def _peek_impl(
     print(f"\n{'=' * 60}")
     if message:
         print(message)
-    print(f"Peek ({where}, n={n}): {len(data)} rows × {len(data.columns)} cols")
+    print(f"Peek ({where}, n={n}): {len(data)} rows × {len(data.columns)} cols")  # noqa: RUF001
     print(f"{'=' * 60}")
 
     if where == "head":
@@ -357,7 +365,7 @@ def _peek_impl(
     return df
 
 
-def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Callable:
+def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Verb:
     """
     Quick peek at data - curry-friendly wrapper for pipe operator.
 
@@ -386,7 +394,7 @@ def peek(arg: Any = 5, n: int = 5, where: str = "head") -> Callable:
     elif isinstance(arg, int):
         n = arg
 
-    return lambda df: _peek_impl(df, n, where, message)
+    return Verb(lambda df: _peek_impl(df, n, where, message), "peek", (arg,))
 
 
 def describe_pipeline(df: DataFrame, *operations: Callable) -> None:
@@ -406,11 +414,11 @@ def describe_pipeline(df: DataFrame, *operations: Callable) -> None:
     """
     print("\n📊 Pipeline Description")
     print(f"{'=' * 60}")
-    print(f"Input: {len(df)} rows × {len(df.columns)} columns")
+    print(f"Input: {len(df)} rows × {len(df.columns)} columns")  # noqa: RUF001
     print("\nOperations:")
 
-    for i, op in enumerate(operations, 1):
-        op_name = getattr(op, "__name__", "operation")
-        print(f"  {i}. {op_name}")
+    steps = [step for op in operations for step in (op.steps if isinstance(op, Pipeline) else [op])]
+    for i, op in enumerate(steps, 1):
+        print(f"  {i}. {_describe(op)}")
 
     print(f"{'=' * 60}\n")
