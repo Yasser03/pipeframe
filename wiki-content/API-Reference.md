@@ -97,12 +97,13 @@ df >> select('-temp', '-id')
 Filter rows based on conditions.
 
 ```python
-df >> filter(condition)
+df >> filter(condition, ..., by=None)
 df >> where(condition)  # Alias
 ```
 
 **Arguments:**
 - `condition`: String expression for filtering
+- `by`: group for this step only: `filter('revenue == max(revenue)', by='store')`
 
 **Examples:**
 ```python
@@ -132,12 +133,13 @@ df >> filter('status in ["Active", "Pending"]')
 Create or modify columns.
 
 ```python
-df >> define(**kwargs)
+df >> define(**kwargs, by=None)
 df >> mutate(**kwargs)  # Alias
 ```
 
 **Arguments:**
 - `**kwargs`: name=expression pairs
+- `by`: group for this step only: `define(share='revenue / sum(revenue)', by='store')`
 
 **Examples:**
 ```python
@@ -235,10 +237,14 @@ Aggregate grouped data.
 ```python
 grouped_df >> summarize(**kwargs)
 grouped_df >> summarise(**kwargs)  # British spelling
+df >> summarize(**kwargs, by='store')  # grouped for this step only
 ```
 
 **Arguments:**
 - `**kwargs`: name='aggregation_function(column)' pairs
+- `by`: column(s) to group by for this step only. `verb(..., by=cols)` is
+  `group_by(cols) >> verb >> ungroup()`; `define`, `filter`, `reframe`, `slice_max`
+  and `slice_min` take it too. It raises on data that is already grouped.
 
 **Common aggregations:**
 - `mean(column)`: Average
@@ -395,8 +401,9 @@ Full outer join.
 df >> full_join(y, by=None, *, left_on=None, right_on=None, suffix=('_x', '_y'), validate=None)
 ```
 
-`by` is a column name, a list of names, or a `{x_name: y_name}` dict; `on` is an
-alias. Without `by`, the columns the tables share are used. The key columns appear once.
+`by` is a column name, a list of names, a `{x_name: y_name}` dict or a
+[`join_by()`](#join_by); `on` is an alias. Without `by`, the columns the tables share
+are used. The key columns appear once.
 
 **Examples:**
 ```python
@@ -419,6 +426,30 @@ in `y`. No columns are added and rows are never duplicated.
 ```python
 customers >> semi_join(orders, by='customer_id')   # customers who ordered
 customers >> anti_join(orders, by='customer_id')   # customers who never did
+```
+
+### join_by()
+
+Inequality, range and rolling (as-of) conditions for the `by=` of any join. Each
+condition compares a column of `x` (on the left) with a column of `y`.
+
+```python
+join_by('store', 'date >= start')           # equal keys and an inequality (>, >=, <, <=)
+join_by('between(date, start, end)')        # start <= date <= end
+join_by('within(start, end, y_start, y_end)')   # x's range inside y's
+join_by('overlaps(start, end, y_start, y_end)') # the ranges overlap
+join_by('ticker', 'closest(time >= quoted_at)') # only the nearest match (ties kept)
+```
+
+`bounds='[)'` (or `'(]'`, `'()'`) leaves the ends of `between`, `within` and `overlaps`
+out. `x.` / `y.` prefixes name the table (`'y.start <= x.date'`) and backticks quote
+unusual names. Missing values never match, matches are found by sorted search (no
+cross product), and columns compared with an inequality are kept from both tables.
+
+```python
+events >> inner_join(periods, by=join_by('between(date, start, end)'))
+trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
+sales >> semi_join(promotions, by=join_by('store', 'between(date, promo_start, promo_end)'))
 ```
 
 ### cross_join()
@@ -633,8 +664,10 @@ sales >> plot('date', 'revenue', color='store', facet='month', ncols=2)
 ### lazy() / collect()
 
 Record the verbs, then run an optimised plan with the same result: row-wise filters
-move before joins, sorts and groupings, and joins only carry the columns used later
-(when the pipeline ends with `select`, `summarize`, `count` or `pull`).
+move before joins, sorts, groupings, row-wise `define`s and `select`s;
+`arrange('col') >> head(n)` runs as a top-n that sorts only the rows that can be among
+the first `n`; and joins only carry the columns used later (when the pipeline ends
+with `select`, `summarize`, `count` or `pull`).
 
 ```python
 plan = lazy(df) >> verb >> ...
@@ -654,6 +687,23 @@ result = plan >> collect()
 
 # collect() does nothing on data that is not lazy
 orders >> filter('order_amount > 100') >> collect()
+```
+
+### scan_csv() / scan_parquet()
+
+Start a lazy plan from a file and read only what the plan uses: the columns it reads
+(when it ends with `select`, `summarize`, `count` or `pull`) and, for Parquet, the row
+groups that simple filters at its start (`"country == 'UK'"`, `'amount > @low'`) do
+not rule out. Options go to `read_csv()` / `read_parquet()`.
+
+```python
+plan = (scan_parquet('events.parquet')
+    >> filter("country == 'UK'", 'amount > 100')
+    >> summarize(total='sum(amount)', by='device'))
+print(plan.explain())   # reads 3 of 6 columns; filters while reading
+result = plan >> collect()
+
+scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
 ```
 
 ---

@@ -105,12 +105,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   optimised plan with the same result:
   - row-wise filters run before the sorts, groupings, filtering joins and joins in
     front of them, when they only read columns of the left table;
+  - they also pass row-wise `define`s that make no column they read, and `select`s of
+    plain names that keep their columns. An `@variable` that meets the rows position
+    by position keeps a filter in place; sets of values (`x in @codes`) move;
   - a filter on the right table of an inner join filters that table before the join;
+  - `arrange('col') >> head(n)` runs as a top-n: a partial sort finds the n-th value
+    and only the rows up to it are sorted, with the same rows and order (ties
+    included) as the full sort;
+  - consecutive conditions run in one pass;
   - when the pipeline ends with `select`, `summarize`, `count` or `pull`, columns that
     no later step reads are left out of both tables before each join.
 
   `.explain()` prints the plan and why each step moved. `collect()` on data that is not
-  lazy does nothing, so a pipeline ending with it works both ways.
+  lazy does nothing, so a pipeline ending with it works both ways. A filter moved before
+  a `left_join` can leave the joined integer columns as integers where the eager
+  pipeline gives floats.
+- **Lazy scans.** `scan_csv(path)` and `scan_parquet(path)` start a lazy plan from a
+  file. When the plan ends with `select`, `summarize`, `count` or `pull`, only the
+  columns it reads are parsed (`usecols=` / `columns=`). For Parquet, the filters at the
+  start of the plan that compare a column with a value are also handed to pyarrow,
+  which skips the row groups they rule out; they run again on the rows read, so missing
+  values behave as in pandas. `.explain()` lists the columns read and the filters used.
+- **`join_by()`**: inequality, range and rolling joins for every join verb.
+  - Conditions: equal keys, `>=`, `>`, `<=`, `<`, `between()`, `within()` and
+    `overlaps()` (with `bounds=`).
+  - `closest(time >= quoted_at)` keeps only the nearest match (an as-of join, ties kept).
+  - `x.` / `y.` prefixes and backticks are supported.
+  - Matches are found by sorted search within the equal keys, without a cross product.
+  - Missing values never match; time zones are compared in UTC.
+  - A `join_by()` of equalities only is an ordinary join (`validate=` included).
+- **Per-verb grouping with `by=`** on `define`, `filter` / `where`, `summarize`,
+  `reframe`, `slice_max` and `slice_min`: `summarize(total='sum(revenue)', by='store')`
+  is `group_by('store') >> summarize(...) >> ungroup()`. It raises on data that is
+  already grouped.
+- `pyarrow` joined the `test` dependency group, so the Parquet paths are tested
+  (pyarrow 12 in the lowest-dependencies job).
 - Verbs carry a `meta` description of what they do, which the lazy planner reads.
 - `rename({old: new})` accepts a dict as well as `new='old'` keywords.
 - `summarize` accepts method-style aggregates (`'sku.nunique()'`, `'(price * qty).sum()'`).
@@ -170,6 +199,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up the matches on some inputs, such as a filtered `x` with repeated keys in `y`.
 - Joins on an empty table keep the usual column order on pandas 2.0.
 - `unnest()` of cells holding plain pandas DataFrames dropped rows on pandas 2.
+- `read_parquet()` failed on pandas 3 (it passed the removed `use_nullable_dtypes`
+  argument) and warned on pandas 2. `use_nullable_dtypes=True` now asks for
+  `dtype_backend="numpy_nullable"`, and `engine="auto"` (deprecated in pandas 3.1) is
+  no longer passed on.
 
 ### Changed
 - Project management moved to **uv**:
@@ -297,10 +330,10 @@ First production-ready release of PipeFrame - a modern data manipulation library
 ## Upcoming Releases
 
 ### [0.4.0] - Planned
-- Lazy scans: `scan_csv()` / `scan_parquet()` that read only the columns and rows a plan uses
-- More lazy rewrites: filters past `define` and `select`, and `head()` after `arrange()` as a top-n
-- Inequality and rolling joins: `join_by('date >= start')`, nearest-date (as-of) joins
-- Per-verb grouping: `summarize(..., by='store')`, `define(..., by=...)`
+- Multi-file scans: `scan_csv('sales/*.csv')` and partitioned Parquet folders, reading only the partitions a filter needs
+- Filters on grouping columns moved before `summarize()` / `count()`, and column pruning for `join_by()` joins
+- Rolling joins with a maximum gap: `closest(time >= quoted_at)` within `'5min'`
+- Streaming `collect()` for row-wise plans over files larger than memory
 
 ### Later
 - Alternative backends running lazy plans (Polars, DuckDB)

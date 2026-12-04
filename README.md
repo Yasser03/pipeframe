@@ -45,12 +45,14 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 📝 **String Expressions** - Write conditions as readable strings: `'age > 30 & salary > 50000'`
 - ♻️ **Reusable Pipelines** - `filter(...) >> define(...)` is a value you can name, reuse and inspect
 - 🤝 **Joins** - `left_join`, `inner_join`, `full_join`, `semi_join`, `anti_join`, `cross_join`, `bind_rows`
+- 📅 **Inequality & Rolling Joins** - `join_by('between(date, start, end)')`, as-of matches with `closest(time >= quoted_at)`, overlapping ranges
+- 🏷️ **Per-verb Grouping** - `summarize(..., by='store')`: grouped for one step, no `group_by()` / `ungroup()`
 - 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... per group in `define` and `filter`
 - 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any(...)`, `if_all(...)`
 - ⏱️ **Time Series** - rolling windows over time (`'7D'`), `floor_date()` buckets, `lag`, `pct_change`, `fill`
 - 🧩 **Complete & Nest** - `complete()` adds the missing combinations (weeks without sales); `expand()` / `crossing()` build grids; `nest()` / `unnest()` for per-group models and list columns
 - 📐 **Multi-row Summaries** - `reframe()` returns several rows per group: quantiles, top-n, distinct values
-- 💤 **Lazy Pipelines** - `lazy(df) >> ... >> collect()` moves filters before joins and drops unused columns; `.explain()` shows the plan
+- 💤 **Lazy Pipelines** - `lazy(df)`, `scan_csv()` or `scan_parquet()` `>> ... >> collect()` reads only the columns a plan uses, moves filters early and runs `arrange() >> head()` as a top-n; `.explain()` shows the plan
 - 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')` ends a pipeline with a matplotlib chart, one series per group, with `facet=` small multiples
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
@@ -176,6 +178,38 @@ Joins work piped or eagerly (`left_join(orders, customers, by='customer_id')`),
 accept plain pandas frames and keep a single copy of the key columns. A misspelled
 key or a failed `validate='many_to_one'` check raises a PipeFrame error.
 
+### Inequality, range and rolling joins: `join_by()`
+
+```python
+# each event with the period(s) it falls in
+events >> inner_join(periods, by=join_by('between(date, start, end)'))
+
+# each trade with the latest quote at or before it (an as-of join)
+trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
+#   ticker                time  qty           quoted_at   price
+# 0    BBB 2024-01-01 12:02:00   19 2024-01-01 11:52:00   92.12
+# 1    BBB 2024-01-01 14:12:00   55 2024-01-01 13:59:00   93.17
+# ...
+
+# sales made while their store ran a promotion
+sales >> semi_join(promotions, by=join_by('store', 'between(date, promo_start, promo_end)'))
+
+# bookings of the same room that overlap (ending at 10:00 and starting at 10:00 is fine)
+bookings >> inner_join(bookings, by=join_by('room', "overlaps(start, end, start, end, bounds='[)')"))
+```
+
+Each condition compares a column of `x` (on the left) with a column of `y`: `'ticker'`
+(equal values), `'date >= start'` (also `>`, `<=`, `<`), `'between(date, start, end)'`,
+`'within(start, end, y_start, y_end)'` and `'overlaps(start, end, y_start, y_end)'`.
+`bounds='[)'` (or `'(]'`, `'()'`) leaves ends out. `closest(...)` keeps only the nearest
+match for each row (all of them on ties). `x.` and `y.` prefixes name the table
+explicitly (`'y.start <= x.date'`) and backticks quote unusual names.
+
+All joins accept `join_by()`. Matches are found by sorted search, so no cross product is
+built. Missing values never match. Columns compared with an inequality are kept from
+both tables; equal keys appear once. A `join_by()` made only of equalities is an
+ordinary join.
+
 ### Grouped `define` and window functions
 
 ```python
@@ -214,6 +248,20 @@ As in dplyr, `define`, `filter`, `arrange` and `select` keep the grouping, and
 An expression built from these functions, arithmetic and element-wise methods is
 computed for all groups in one vectorised pass: about 15 ms for 200,000 rows in
 10,000 groups. Other expressions are evaluated one group at a time.
+
+### Grouping for one step: `by=`
+
+```python
+sales >> summarize(total='sum(revenue)', by='store')          # one row per store
+sales >> define(share='revenue / sum(revenue)', by='store')   # rows keep their order
+sales >> filter('revenue == max(revenue)', by=['store', 'month'])
+sales >> slice_max('revenue', n=2, by='store')
+```
+
+`verb(..., by=cols)` is `group_by(cols) >> verb >> ungroup()`, as dplyr's `.by`: the result
+is never grouped. `define`, `filter` / `where`, `summarize`, `reframe`, `slice_max` and
+`slice_min` take it. On data that is already grouped it raises: leave out `by=` or
+`ungroup()` first.
 
 ### Many columns at once: `across()`, `if_any()`, `if_all()`
 
@@ -366,15 +414,68 @@ result = plan >> collect()          # or plan.collect()
 `lazy()` records the verbs instead of running them; `collect()` runs an optimised
 plan that gives the same result:
 
-- a filter that looks at each row on its own runs before the sorts, groupings and
-  joins in front of it, as long as it only reads columns of the left table. A filter on
-  the right table of an inner join filters that table before the join;
+- a filter that looks at each row on its own runs before the sorts, groupings, joins,
+  `define`s and `select`s in front of it. It does not pass a join if it reads columns of
+  the right table, or a `define` that makes a column it reads or looks across rows. A
+  filter on the right table of an inner join filters that table before the join;
+- `arrange('col') >> head(n)` runs as a top-n: only the rows that can be among the first
+  `n` are sorted (same rows, same order, ties included);
 - when the pipeline ends with `select`, `summarize`, `count` or `pull`, the columns no
   later step reads are left out of both tables before each join.
 
-Filters that look across rows (`mean()`, `lag()`, ranks), `head()`, `define()`, callables
-and your own verbs stay where they are, and nothing moves across them. `collect()` on
-data that is not lazy does nothing, so a pipeline ending with it works both ways.
+```python
+plan = (lazy(orders)
+    >> define(net='order_amount * 0.8')
+    >> filter('product_id == 3')
+    >> arrange('-net')
+    >> head(5))
+print(plan.explain())
+# lazy plan for data of 400 x 7: 3 steps
+#   1. filter('product_id == 3')
+#        - moved before define(net='order_amount * 0.8'): it does not read the new columns
+#   2. define(net='order_amount * 0.8')
+#   3. arrange('-net') >> head(5)
+#        - runs as a top-5: sorts only the rows that can be among the first 5
+```
+
+Filters that look across rows (`mean()`, `lag()`, ranks), `head()`, steps with `by=`,
+callables and your own verbs stay where they are, and nothing moves across them. One
+visible difference: a filter moved before a `left_join` can leave the joined integer
+columns as integers, where the eager pipeline gives floats because of the rows that
+found no match. `collect()` on data that is not lazy does nothing, so a pipeline ending
+with it works both ways.
+
+### Reading only what a plan uses: `scan_csv()` / `scan_parquet()`
+
+```python
+plan = (scan_parquet('events.parquet')
+    >> filter("country == 'UK'", 'amount > 100')
+    >> summarize(total='sum(amount)', sessions='n()', by='device'))
+
+print(plan.explain())
+# lazy plan for scan_parquet('events.parquet'): 3 steps
+#   reads 3 of 6 columns: country, device, amount
+#   filters while reading: "country == 'UK'"
+#   filters while reading: 'amount > 100'
+#   1. filter("country == 'UK'")
+#   2. filter('amount > 100')
+#   3. summarize(total='sum(amount)', sessions='n()', by='device')
+
+plan >> collect()
+#     device      total  sessions
+# 0  desktop  107454.45       435
+# 1   mobile  112405.23       447
+# 2   tablet  108612.53       430
+```
+
+A scan is a lazy plan that starts by reading a file. When the pipeline ends with
+`select`, `summarize`, `count` or `pull`, only the columns the plan reads are parsed
+(`usecols=` for CSV, `columns=` for Parquet). Filters at the start of a Parquet plan that
+compare a column with a value (`"country == 'UK'"`, `'x >= @low'`, `"region in ['N', 'S']"`)
+also go to pyarrow, which skips the row groups they rule out. They run again on the rows
+read, so missing values behave as in pandas. Rows read through such filters are numbered
+`0..n-1`. Options go to `read_csv()` / `read_parquet()`; your own `usecols=` /
+`index_col=` (CSV) or `columns=` (Parquet) turn the column selection off.
 
 ### pandas-style expressions
 
@@ -824,14 +925,18 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ Lazy pipelines that push filters before joins and drop unused columns
 - ✅ Small multiples: `plot(..., facet='region')`
 - ✅ `expand()` / `crossing()` grids and `reframe()` multi-row summaries
+- ✅ Lazy scans: `scan_csv()` / `scan_parquet()` that read only the columns and rows a plan uses
+- ✅ More lazy rewrites: filters past `define` and `select`, `arrange() >> head()` as a top-n
+- ✅ Inequality and rolling joins: `join_by('date >= start')`, nearest-date (as-of) joins
+- ✅ Per-verb grouping: `summarize(..., by='store')`, `define(..., by=...)`
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] Lazy scans: `scan_csv()` / `scan_parquet()` that read only the columns and rows a plan uses
-- [ ] More lazy rewrites: filters past `define` and `select`, `arrange() >> head()` as a top-n
-- [ ] Inequality and rolling joins: `join_by('date >= start')`, nearest-date (as-of) joins
-- [ ] Per-verb grouping: `summarize(..., by='store')`, `define(..., by=...)`
+- [ ] Multi-file scans: `scan_csv('sales/*.csv')` and partitioned Parquet folders, reading only the partitions a filter needs
+- [ ] Filters on grouping columns moved before `summarize()` / `count()`, and column pruning for `join_by()` joins
+- [ ] Rolling joins with a maximum gap: `closest(time >= quoted_at)` within `'5min'`
+- [ ] Streaming `collect()` for row-wise plans over files larger than memory
 
 ### Future (v1.0.0)
 - [ ] Alternative backends running lazy plans (Polars, DuckDB)

@@ -26,6 +26,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [summarize()](#summarize)
    - [ungroup()](#ungroup)
    - [Grouped verbs](#grouped-verbs)
+   - [Grouping for one step: by=](#grouping-for-one-step-by)
 4. [Expression Functions](#expression-functions)
    - [Aggregates](#aggregates)
    - [Window functions](#window-functions)
@@ -34,6 +35,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 5. [Joins](#joins)
    - [Mutating joins](#mutating-joins)
    - [Filtering joins](#filtering-joins)
+   - [join_by(): inequality, range and rolling joins](#join_by-inequality-range-and-rolling-joins)
    - [cross_join()](#cross_join)
    - [bind_rows() and bind_cols()](#bind_rows-and-bind_cols)
 6. [Rows, Columns and Missing Values](#rows-columns-and-missing-values)
@@ -62,6 +64,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
     - [plot()](#plot)
 11. [Lazy Pipelines](#lazy-pipelines)
     - [lazy() and collect()](#lazy-and-collect)
+    - [scan_csv() and scan_parquet()](#scan_csv-and-scan_parquet)
 12. [I/O Operations](#io-operations)
 13. [Utility Functions](#utility-functions)
 
@@ -292,7 +295,7 @@ Grouped data structure for split-apply-combine operations. It prints with a
 Filter rows based on conditions.
 
 ```python
-filter(*conditions: str | Callable) -> Verb
+filter(*conditions: str | Callable, by=None) -> Verb
 filter_rows(df, *conditions) -> DataFrame      # eager form
 ```
 
@@ -300,6 +303,7 @@ filter_rows(df, *conditions) -> DataFrame      # eager form
 - `*conditions` : str or callable
   - Boolean expressions or functions `df -> boolean Series`. Several conditions are combined with AND.
   - Missing values (`NA`) in the result count as `False`.
+- `by` : str or list, optional - [group for this step only](#grouping-for-one-step-by)
 
 **Returns:**
 - `Verb` : Reusable step that filters a DataFrame
@@ -349,13 +353,15 @@ df >> filter('age > @min_age & city in @cities')
 Create or modify columns.
 
 ```python
-define(**columns) -> Verb
+define(*across_items, by=None, **columns) -> Verb
 ```
 
 **Parameters:**
 - `**columns` : str or Callable
   - Column definitions as keyword arguments
   - Values can be string expressions or callable functions
+- `*across_items` : [`across()`](#across) items
+- `by` : str or list, optional - [group for this step only](#grouping-for-one-step-by)
 
 **Returns:**
 - `Verb` : a step that adds/modifies columns in a DataFrame
@@ -614,13 +620,15 @@ df >> group_by('department') >> summarize(
 Aggregate grouped data.
 
 ```python
-summarize(**aggregations) -> Verb
+summarize(*across_items, by=None, **aggregations) -> Verb
 ```
 
 **Parameters:**
 - `**aggregations` : str
   - Aggregation specifications as keyword arguments
   - Format: `new_col='function(column)'`
+- `by` : str or list, optional - [group for this step only](#grouping-for-one-step-by):
+  `summarize(total='sum(revenue)', by='store')`
 
 **Returns:**
 - `Verb` : a step that aggregates a GroupBy or DataFrame
@@ -738,6 +746,25 @@ functions give `NA` on such rows.
     >> define(prev='lag(revenue)', growth='pct_change(revenue)')
     >> ungroup())
 ```
+
+### Grouping for one step: by=
+
+`define`, `filter` / `where`, `summarize`, `reframe`, `slice_max` and `slice_min` take
+`by=`, a column name or a list of names. `verb(..., by=cols)` is
+`group_by(cols) >> verb >> ungroup()`, like dplyr's `.by`: the verb runs per group
+and the result is never grouped. Rows keep their order and index (except for
+`summarize` and `reframe`, which give one or more rows per group).
+
+```python
+sales >> summarize(total='sum(revenue)', days='n()', by='store')
+sales >> define(share='revenue / sum(revenue)', by='store')
+sales >> filter('revenue == max(revenue)', by=['store', 'month'])
+sales >> slice_max('revenue', n=2, by='store')
+sales >> reframe(top='revenue.nlargest(3)', by='store')
+```
+
+On grouped data `by=` raises a `PipeFrameValueError`: leave it out, or `ungroup()`
+first. An empty list or a missing column also raises.
 
 ---
 
@@ -878,8 +905,9 @@ left_join(y, by=None, *, on=None, left_on=None, right_on=None,
 
 **Parameters:**
 - `y` : DataFrame - the table to join
-- `by` : str, list or dict, optional
+- `by` : str, list, dict or `join_by(...)`, optional
   - A column name, a list of names, or `{x_name: y_name}` for keys named differently.
+  - [`join_by()`](#join_by-inequality-range-and-rolling-joins) for inequality, range and rolling conditions.
   - If omitted, the columns the two tables share are used.
   - `on` is an alias.
 - `left_on`, `right_on` : alternative to a dict `by`
@@ -913,6 +941,46 @@ are never duplicated, even if a key appears several times in `y`.
 ```python
 customers >> semi_join(orders, by='customer_id')    # customers who ordered
 customers >> anti_join(orders, by='customer_id')    # customers who never did
+```
+
+### join_by(): inequality, range and rolling joins
+
+```python
+join_by(*conditions: str) -> JoinBy
+```
+
+Conditions for the `by=` of any join, beyond equal keys. Each condition compares a
+column of `x` (written on the left) with a column of `y`:
+
+| Condition | Matches when |
+|-----------|--------------|
+| `'store'` or `'store == shop'` | the values are equal |
+| `'date >= start'` (also `>`, `<=`, `<`) | the inequality holds |
+| `'between(date, start, end)'` | `start <= date <= end` |
+| `'within(start, end, y_start, y_end)'` | x's range lies inside y's |
+| `'overlaps(start, end, y_start, y_end)'` | the two ranges overlap |
+| `'closest(time >= quoted_at)'` | of the rows that match everything else, the nearest one (all of them on ties) |
+
+- `between`, `within` and `overlaps` include both ends. `bounds='[)'` (or `'(]'`,
+  `'()'`) leaves ends out. For `overlaps`, ranges that only touch overlap only
+  with `'[]'`.
+- `x.` and `y.` prefixes name the table explicitly (`'y.start <= x.date'`), and
+  backticks quote unusual names (`` '`day of year` >= `from`' ``).
+- Columns compared with an inequality are kept from both tables, with `suffix`
+  when the names clash. Equal keys appear once (both with `keep=True`).
+- Rows come in the order of `x`, then of `y` (`right_join`: of `y`, then of `x`).
+- Missing values never match. Dates with time zones are compared in UTC; comparing
+  them with dates without one raises a `PipeFrameTypeError`.
+- Matches are found by sorted search within the equal keys, so no cross product is
+  built.
+- A `join_by()` made only of equalities is an ordinary join, so `validate=` works
+  with it. With inequalities, `validate=` raises.
+
+```python
+events >> inner_join(periods, by=join_by('between(date, start, end)'))
+trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
+sales >> semi_join(promotions, by=join_by('store', 'between(date, promo_start, promo_end)'))
+bookings >> inner_join(bookings, by=join_by('room', "overlaps(start, end, start, end, bounds='[)')"))
 ```
 
 ### cross_join()
@@ -999,8 +1067,8 @@ df >> group_by('dept') >> sample(frac=0.1)
 ### slice_max() and slice_min()
 
 ```python
-slice_max(order_by, n=1, *, prop=None, with_ties=True) -> Verb
-slice_min(order_by, n=1, *, prop=None, with_ties=True) -> Verb
+slice_max(order_by, n=1, *, prop=None, with_ties=True, by=None) -> Verb
+slice_min(order_by, n=1, *, prop=None, with_ties=True, by=None) -> Verb
 ```
 
 The rows with the largest (smallest) values of `order_by`, a column or an
@@ -1016,6 +1084,7 @@ expression, per group on grouped data.
 ```python
 df >> slice_max('salary', n=3)                        # three best paid
 df >> group_by('dept') >> slice_max('salary')         # best paid per department
+df >> slice_max('salary', by='dept')                  # the same, ungrouped afterwards
 df >> slice_min('price / weight', prop=0.1)           # cheapest 10% per kilo
 ```
 
@@ -1147,7 +1216,7 @@ crossing(sizes, colours)                                                     # e
 ### reframe()
 
 ```python
-reframe(**outputs) -> Verb
+reframe(*, by=None, **outputs) -> Verb
 ```
 
 Like `summarize()`, but each output may give any number of rows per group, like
@@ -1166,6 +1235,7 @@ columns are repeated on every row, and the result is ungrouped with a fresh inde
 employees >> group_by('dept') >> reframe(q=[0.25, 0.5, 0.75], salary='quantile(salary, [0.25, 0.5, 0.75])')
 sales >> group_by('store') >> reframe(top='revenue.nlargest(3)')
 orders >> reframe(customer_id='customer_id.unique()')
+sales >> reframe(top='revenue.nlargest(3)', by='store')
 ```
 
 ---
@@ -1597,25 +1667,42 @@ LazyFrame.explain() -> str
 the verbs in order. `.explain()` returns the plan as text, with a note on each step
 that the planner changed. `collect()` piped into data that is not lazy does nothing.
 
-The planner makes two changes:
+The planner makes three changes:
 
 - **Filters move earlier.** A condition that looks at each row on its own (no
   aggregates such as `mean()`, no window functions such as `lag()` or ranks) moves
-  before the `filter`, `arrange`, `group_by`, `semi_join`/`anti_join` and
-  `left_join`/`inner_join` steps in front of it, as long as it only reads columns of
-  the left table. A condition that only reads columns of the right table of an inner
-  join filters that table before the join. A `filter()` with several conditions is
-  split, unless one of them looks across rows.
+  before the steps in front of it that it can pass:
+  - `filter` (conditions keep their order), `arrange` and `group_by`;
+  - `semi_join` / `anti_join`, and `left_join` / `inner_join` when it only reads
+    columns of the left table. With a `join_by()` join, only columns of `x`;
+  - `define` when every new column is computed row by row (no aggregates, windows,
+    callables or arrays) and the condition reads none of them;
+  - `select` of plain names that include every column the condition reads.
+
+  A condition that only reads columns of the right table of an inner join filters
+  that table before the join. A `filter()` with several conditions is split, unless
+  one of them looks across rows. An `@variable` holding several values that meets
+  the rows position by position (`'x > @limits'`) keeps the condition in place; sets
+  of values (`'x in @codes'`, `'x.isin(@codes)'`) move. Consecutive conditions run
+  in one pass.
+- **`arrange() >> head(n)` runs as a top-n.** A sort on one column, numbers or dates,
+  missing values last, followed by `head(n)` finds the n-th value with a partial
+  sort and sorts only the rows up to it. The rows and their order are those of the
+  full stable sort, ties included. Grouped data and other types fall back to the
+  full sort.
 - **Unused columns are dropped before joins.** When the pipeline ends with `select`,
   `summarize`, `count` or `pull`, each mutating join only takes the keys and the
   columns that later steps read, from both tables. A column made by a suffix
-  (`amount_x`) keeps its source column.
+  (`amount_x`) keeps its source column. `join_by()` joins are not pruned.
 
-Nothing moves across a step the planner does not understand: `head`/`tail`,
-`define`, callables, filters with callables, joins with `validate=`, right and full
+Nothing moves across a step the planner does not understand: `head`/`tail`, steps
+with `by=`, callables, filters with callables, joins with `validate=`, right and full
 joins and your own verbs. When a filter moves before a join, the rows are numbered
-`0..n-1` as the join numbers them, where running the steps in order leaves gaps.
-If a step fails, the error notes which step of the plan raised it (Python 3.11+).
+`0..n-1` as the join numbers them, where running the steps in order leaves gaps. A
+filter moved before a `left_join` can also leave the joined integer columns as
+integers, where running the steps in order gives floats (because of the rows that
+found no match). If a step fails, the error notes which step (or run of conditions)
+of the plan raised it (Python 3.11+).
 
 ```python
 plan = (lazy(orders)
@@ -1629,6 +1716,48 @@ result = plan >> collect()
 report = filter('order_amount > 100') >> count('customer_id') >> collect()
 orders >> report              # works eagerly too
 lazy(orders) >> report        # and lazily
+```
+
+### scan_csv() and scan_parquet()
+
+```python
+scan_csv(path, **options) -> LazyFrame
+scan_parquet(path, **options) -> LazyFrame
+```
+
+A lazy plan that starts by reading a file; `collect()` gives the same result as
+`read_csv(path, **options) >> ...` (or `read_parquet`).
+
+- **Columns.** When the pipeline ends with `select`, `summarize`, `count` or `pull`
+  and every step before it is understood, only the columns the plan reads are read
+  (`usecols=` for CSV, `columns=` for Parquet), in file order. At least one column is
+  read, so `count()` still counts rows. CSV columns named in `parse_dates=` are
+  always read. Your own `usecols=` / `index_col=` (CSV) or `columns=` (Parquet), or a
+  file object instead of a path, turn this off.
+- **Rows (Parquet).** The conditions at the start of the plan, after filters have
+  moved as early as they can, that compare a column with a value (`==`, `!=`, `<`,
+  `<=`, `>`, `>=`, `in`, `not in`, `and`, `or`, `@variables`) also go to pyarrow, so it
+  skips row groups whose statistics rule them out. They still run on the rows read,
+  so missing values behave as in pandas (`!=` and `not in` keep them). Rows read
+  through such filters are numbered `0..n-1`. Your own `filters=`, or
+  `engine='fastparquet'`, turn this off.
+
+`.explain()` lists the columns read and the conditions used while reading:
+
+```python
+plan = (scan_parquet('events.parquet')
+    >> filter("country == 'UK'", 'amount > 100')
+    >> summarize(total='sum(amount)', sessions='n()', by='device'))
+print(plan.explain())
+# lazy plan for scan_parquet('events.parquet'): 3 steps
+#   reads 3 of 6 columns: country, device, amount
+#   filters while reading: "country == 'UK'"
+#   filters while reading: 'amount > 100'
+#   1. filter("country == 'UK'")
+#   2. filter('amount > 100')
+#   3. summarize(total='sum(amount)', sessions='n()', by='device')
+
+scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
 ```
 
 ---

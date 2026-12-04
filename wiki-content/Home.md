@@ -47,7 +47,9 @@ result = (df
 - 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any()`, `if_all()`
 - 🧩 **Complete & Nest** - `complete()` fills in missing combinations; `expand()` / `crossing()` build grids; `nest()` / `unnest()` for per-group models
 - 📐 **Multi-row Summaries** - `reframe()` for quantiles, top-n and distinct values per group
-- 💤 **Lazy Pipelines** - `lazy(df) >> ... >> collect()` moves filters before joins and drops unused columns
+- 💤 **Lazy Pipelines** - `lazy(df)` or `scan_csv()` / `scan_parquet()` `>> ... >> collect()` reads only the columns a plan uses, moves filters early and runs `arrange() >> head()` as a top-n
+- 📅 **Inequality & Rolling Joins** - `join_by('between(date, start, end)')`, as-of matches with `closest(time >= quoted_at)`
+- 🏷️ **Per-verb Grouping** - `summarize(..., by='store')`, no `group_by()` / `ungroup()` needed
 - 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')`, one series per group, `facet=` small multiples
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s; every pandas method still works
 - 🔒 **Validated Expressions** - String expressions are checked against an allow-list before they run

@@ -98,6 +98,9 @@ summary = (df
         average='mean(amount)'
     )
 )
+
+# or group for this step only
+summary = df >> summarize(total='sum(amount)', by='category')
 ```
 
 ### Per-Group Calculations
@@ -118,6 +121,9 @@ ranked = (df
 
 ```python
 orders >> left_join(customers, by='customer_id')
+
+# the latest price at or before each order (an as-of join)
+orders >> left_join(prices, by=join_by('product_id', 'closest(date >= valid_from)'))
 ```
 
 ### Sort and Limit

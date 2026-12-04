@@ -302,6 +302,23 @@ orphans = orders >> anti_join(customers, by='customer_id')
 
 # Stack monthly extracts, remembering where each row came from
 all_orders = january >> bind_rows(february, march, id='month')
+
+# Each trade with the latest quote at or before it (an as-of join)
+priced = trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
+
+# Each event with the period it falls in, and sales made during a promotion
+labelled = events >> inner_join(periods, by=join_by('between(date, start, end)'))
+promoted = sales >> semi_join(promotions, by=join_by('store', 'between(date, promo_start, promo_end)'))
+
+# Double bookings: the same room, overlapping times (back-to-back is fine)
+clashes = (bookings
+    >> inner_join(bookings, by=join_by('room', "overlaps(start, end, start, end, bounds='[)')"))
+    >> filter('start_x != start_y')
+)
+
+# Group for one step only: no group_by() / ungroup()
+store_totals = sales >> summarize(total='sum(revenue)', days='n()', by='store')
+best_days = sales >> slice_max('revenue', n=3, by='store')
 ```
 
 ---
@@ -328,6 +345,35 @@ print(plan.explain())
 #        - joins only the columns used later (and the keys): customer_city, order_amount
 #   ...
 result = plan >> collect()
+
+# The five biggest orders of a product: the filter runs first, then a top-5
+# that sorts only the rows that can make the cut
+top = (lazy(orders)
+    >> define(net='order_amount * 0.8')
+    >> filter('product_id == 3')
+    >> arrange('-net')
+    >> head(5)
+    >> collect()
+)
+```
+
+Plans can start from a file. Only the columns the plan reads are parsed, and for
+Parquet the simple filters at the start skip row groups while reading:
+
+```python
+uk_spend = (scan_parquet('events.parquet')
+    >> filter("country == 'UK'", 'amount > 100')
+    >> summarize(total='sum(amount)', sessions='n()', by='device')
+)
+print(uk_spend.explain())
+# lazy plan for scan_parquet('events.parquet'): 3 steps
+#   reads 3 of 6 columns: country, device, amount
+#   filters while reading: "country == 'UK'"
+#   filters while reading: 'amount > 100'
+#   ...
+uk_spend >> collect()
+
+scan_csv('sales.csv') >> count('store') >> collect()   # parses only the store column
 ```
 
 ---
