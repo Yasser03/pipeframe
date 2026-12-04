@@ -207,7 +207,11 @@ def define(*across_items: Across, **kwargs: Any) -> Verb:
     _check_items(across_items, "define")
     scope = capture_scope(*kwargs.values(), _templates(across_items))
     return Verb(
-        lambda df: _define_impl(df, scope, *across_items, **kwargs), "define", across_items, kwargs
+        lambda df: _define_impl(df, scope, *across_items, **kwargs),
+        "define",
+        across_items,
+        kwargs,
+        meta={"op": "define", "items": across_items, "kwargs": kwargs},
     )
 
 
@@ -291,7 +295,9 @@ def select(*args: Any) -> Verb:
     >>> df >> select("-password")  # everything except password
     >>> df >> select(of_type("number"), -starts_with("tmp_"))
     """
-    return Verb(lambda df: _select_impl(df, *args), "select", args)
+    return Verb(
+        lambda df: _select_impl(df, *args), "select", args, meta={"op": "select", "args": args}
+    )
 
 
 # =============================================================================
@@ -351,14 +357,16 @@ def filter(*conditions: str | Callable[..., Any]) -> Verb:
     >>> df >> filter("age > @min_age")
     """
     scope = capture_scope(*_condition_sources(conditions))
-    return Verb(lambda df: _filter_impl(df, scope, conditions), "filter", conditions)
+    meta = {"op": "filter", "conditions": conditions, "scope": scope}
+    return Verb(lambda df: _filter_impl(df, scope, conditions), "filter", conditions, meta=meta)
 
 
 #: Alias of :func:`filter` (reads well for SQL users).
 def where(*conditions: str | Callable[..., Any]) -> Verb:
     """Alias of :func:`filter`."""
     scope = capture_scope(*_condition_sources(conditions))
-    return Verb(lambda df: _filter_impl(df, scope, conditions), "where", conditions)
+    meta = {"op": "filter", "conditions": conditions, "scope": scope}
+    return Verb(lambda df: _filter_impl(df, scope, conditions), "where", conditions, meta=meta)
 
 
 def _arrange_impl(df: Any, *columns: Any, **kwargs: Any) -> Any:
@@ -415,7 +423,13 @@ def arrange(*columns: Any, **kwargs: Any) -> Verb:
     >>> df >> arrange("-salary", "name")
     >>> df >> arrange(desc("score"), "id")
     """
-    return Verb(lambda df: _arrange_impl(df, *columns, **kwargs), "arrange", columns, kwargs)
+    return Verb(
+        lambda df: _arrange_impl(df, *columns, **kwargs),
+        "arrange",
+        columns,
+        kwargs,
+        meta={"op": "arrange", "columns": columns},
+    )
 
 
 #: Alias of :func:`arrange`.
@@ -440,12 +454,12 @@ def slice_rows(
 
 def head(n: int = 5) -> Verb:
     """First ``n`` rows (per group when applied to grouped data)."""
-    return Verb(lambda df: df.head(n), "head", (n,))
+    return Verb(lambda df: df.head(n), "head", (n,), meta={"op": "rows"})
 
 
 def tail(n: int = 5) -> Verb:
     """Last ``n`` rows (per group when applied to grouped data)."""
-    return Verb(lambda df: df.tail(n), "tail", (n,))
+    return Verb(lambda df: df.tail(n), "tail", (n,), meta={"op": "rows"})
 
 
 def shape() -> Verb:
@@ -566,7 +580,12 @@ def group_by(*columns: str) -> Verb:
     --------
     >>> df >> group_by("dept") >> summarize(avg="mean(salary)")
     """
-    return Verb(lambda df: _group_by_impl(df, *columns), "group_by", columns)
+    return Verb(
+        lambda df: _group_by_impl(df, *columns),
+        "group_by",
+        columns,
+        meta={"op": "group_by", "columns": columns},
+    )
 
 
 # Aggregation functions understood inside summarize() expressions:
@@ -840,6 +859,7 @@ def summarize(*across_items: Across, **kwargs: Any) -> Verb:
         "summarize",
         across_items,
         kwargs,
+        meta={"op": "summarize", "items": across_items, "kwargs": kwargs},
     )
 
 

@@ -96,7 +96,7 @@ def pull(column: Hashable = -1) -> Verb:
         _check_columns(data, [column])
         return Series(data[column])
 
-    return Verb(apply, "pull", (column,))
+    return Verb(apply, "pull", (column,), meta={"op": "pull", "column": column})
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +154,9 @@ def count(
     }
     if sort:
         options["sort"] = True
-    return Verb(apply, "count", columns, options)
+    return Verb(
+        apply, "count", columns, options, meta={"op": "count", "columns": columns, "wt": wt}
+    )
 
 
 def sample(
@@ -284,6 +286,7 @@ def slice_max(
         "slice_max",
         (order_by,),
         shown,
+        meta={"op": "slice", "order_by": order_by},
     )
 
 
@@ -314,6 +317,7 @@ def slice_min(
         "slice_min",
         (order_by,),
         shown,
+        meta={"op": "slice", "order_by": order_by},
     )
 
 

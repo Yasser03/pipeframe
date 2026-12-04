@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Hashable, Mapping, Sequence
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from ..core.dataframe import DataFrame
@@ -37,6 +38,15 @@ from .groupby import GroupBy
 _DATA_TYPES = (DataFrame, pd.DataFrame)
 _JOINABLE = (DataFrame, pd.DataFrame, GroupBy)
 _INDICATOR = "_pf_merge"
+_HOW = {
+    "left_join": "left",
+    "right_join": "right",
+    "inner_join": "inner",
+    "full_join": "outer",
+    "semi_join": "semi",
+    "anti_join": "anti",
+    "cross_join": "cross",
+}
 
 
 def _keys(
@@ -97,6 +107,49 @@ def _data(value: Any, role: str) -> pd.DataFrame:
     return _frame(value, "join")
 
 
+def _merge(left: pd.DataFrame, right: pd.DataFrame, how: str, **options: Any) -> pd.DataFrame:
+    """
+    ``left.merge(right)``, made the same on every pandas version.
+
+    Inner joins keep the row order of ``left``, then of ``right`` for a row
+    with several matches, as the pandas documentation says: pandas < 2.2
+    groups the rows by key, and later versions still mix them up on some
+    inputs (a filtered left table with repeated keys on the right). The
+    columns come in the usual order even when ``left`` is empty, which
+    pandas 2.0 handles differently.
+    """
+    if how != "inner":
+        return _merge_columns(left.merge(right, how=how, **options), left, right, options)
+    row, match = "_pf_row", "_pf_match"
+    while {row, match} & {*left.columns, *right.columns}:  # pragma: no cover
+        row, match = row + "_", match + "_"
+    result = left.assign(**{row: np.arange(len(left))}).merge(
+        right.assign(**{match: np.arange(len(right))}), how=how, **options
+    )
+    result = result.sort_values([row, match], kind="stable").drop(columns=[row, match])
+    return _merge_columns(result.reset_index(drop=True), left, right, options)
+
+
+def _merge_columns(
+    result: pd.DataFrame, left: pd.DataFrame, right: pd.DataFrame, options: dict[str, Any]
+) -> pd.DataFrame:
+    """Put the columns of a merge in pandas' usual order: ``left``'s, then ``right``'s."""
+    on = options.get("on")
+    left_on = options.get("left_on", on) or []
+    right_on = options.get("right_on", on) or []
+    shared = {lk for lk, rk in zip(left_on, right_on, strict=False) if lk == rk}
+    both = (set(left.columns) & set(right.columns)) - shared
+    first, second = options.get("suffixes", ("_x", "_y"))
+    expected = [f"{col}{first}" if col in both else col for col in left.columns] + [
+        f"{col}{second}" if col in both else col for col in right.columns if col not in shared
+    ]
+    if list(result.columns) == expected or sorted(map(str, result.columns)) != sorted(
+        map(str, expected)
+    ):
+        return result
+    return result[expected]
+
+
 def _mutating_join(
     how: str,
     x: Any,
@@ -114,13 +167,14 @@ def _mutating_join(
     left, right = _keys(left_frame, right_frame, by, on, left_on, right_on)
     try:
         if left == right:
-            result = left_frame.merge(
-                right_frame, how=how, on=left, suffixes=suffix, validate=validate
+            result = _merge(
+                left_frame, right_frame, how, on=left, suffixes=suffix, validate=validate
             )
             return DataFrame(result)
-        result = left_frame.merge(
+        result = _merge(
+            left_frame,
             right_frame,
-            how=how,
+            how,
             left_on=left,
             right_on=right,
             suffixes=suffix,
@@ -178,7 +232,8 @@ def _join_verb(name: str, impl: Any, args: tuple[Any, ...], kwargs: dict[str, An
     y, rest = args[0], args[1:]
     shown = {key: value for key, value in kwargs.items() if value is not None}
     verb_args = (_TableRepr(y), *rest)
-    return Verb(lambda x: impl(x, y, *rest, **kwargs), name, verb_args, shown)
+    meta = {"op": "join", "how": _HOW[name], "y": y, "args": rest, "kwargs": kwargs}
+    return Verb(lambda x: impl(x, y, *rest, **kwargs), name, verb_args, shown, meta=meta)
 
 
 class _TableRepr:

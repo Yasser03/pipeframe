@@ -100,6 +100,9 @@ class Verb:
         ``grouped(frame, codes)`` computing the same result for grouped data in
         one pass (``codes`` is the group number of every row). Used by
         ``define`` for helpers such as ``if_else`` and ``case_when``.
+    meta : dict, optional
+        What a built-in verb does, for :func:`~pipeframe.lazy` plans
+        (``{"op": "filter", ...}``). Verbs without it are run as they are.
 
     Examples
     --------
@@ -110,7 +113,7 @@ class Verb:
     >>> pd_df >> step  # works on plain pandas DataFrames too
     """
 
-    __slots__ = ("_args", "_func", "_grouped", "_kwargs", "_name")
+    __slots__ = ("_args", "_func", "_grouped", "_kwargs", "_meta", "_name")
 
     # Make numpy defer to __rrshift__ instead of broadcasting ``ndarray >> verb``.
     __array_ufunc__ = None
@@ -122,6 +125,7 @@ class Verb:
         args: tuple[Any, ...] = (),
         kwargs: dict[str, Any] | None = None,
         grouped: Callable[[Any, Any], Any] | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> None:
         if not callable(func):
             raise PipeFrameTypeError(f"Verb requires a callable, got {type(func).__name__}")
@@ -130,11 +134,17 @@ class Verb:
         self._args = args
         self._kwargs = kwargs or {}
         self._grouped = grouped
+        self._meta = meta
 
     @property
     def name(self) -> str:
         """Name of the verb."""
         return self._name
+
+    @property
+    def meta(self) -> dict[str, Any] | None:
+        """What a built-in verb does, as used by lazy plans (``None`` for other verbs)."""
+        return self._meta
 
     def __call__(self, data: Any) -> Any:
         return self._func(data)

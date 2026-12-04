@@ -32,6 +32,7 @@ from .join import (
     right_join,
     semi_join,
 )
+from .lazy import LazyFrame, collect, lazy
 from .manipulate import (
     arrange,
     case_when,
@@ -72,7 +73,7 @@ from .reshape import (
     unite,
     unstack,
 )
-from .structure import complete, full_seq, nest, unnest
+from .structure import complete, crossing, expand, full_seq, nest, reframe, unnest
 from .tidy import (
     count,
     drop,
@@ -119,9 +120,15 @@ __all__ = [
     "slice_min",
     "complete",
     "full_seq",
+    "expand",
+    "crossing",
+    "reframe",
     "nest",
     "unnest",
     "plot",
+    "lazy",
+    "collect",
+    "LazyFrame",
     "anti_join",
     "bind_cols",
     "bind_rows",
