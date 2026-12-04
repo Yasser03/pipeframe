@@ -32,7 +32,8 @@ from .join import (
     right_join,
     semi_join,
 )
-from .lazy import LazyFrame, collect, lazy
+from .joinby import JoinBy, join_by
+from .lazy import LazyFrame, collect, lazy, scan_csv, scan_parquet
 from .manipulate import (
     arrange,
     case_when,
@@ -127,6 +128,10 @@ __all__ = [
     "unnest",
     "plot",
     "lazy",
+    "scan_csv",
+    "scan_parquet",
+    "join_by",
+    "JoinBy",
     "collect",
     "LazyFrame",
     "anti_join",

@@ -102,7 +102,8 @@ from .verbs.join import (
     right_join,
     semi_join,
 )
-from .verbs.lazy import LazyFrame, collect, lazy
+from .verbs.joinby import JoinBy, join_by
+from .verbs.lazy import LazyFrame, collect, lazy, scan_csv, scan_parquet
 from .verbs.manipulate import (
     arrange,
     case_when,
@@ -210,6 +211,10 @@ __all__ = [
     "unnest",
     "plot",
     "lazy",
+    "scan_csv",
+    "scan_parquet",
+    "join_by",
+    "JoinBy",
     "collect",
     "LazyFrame",
     "anti_join",

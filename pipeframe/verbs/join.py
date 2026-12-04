@@ -34,6 +34,7 @@ from ..core.verb import Verb
 from ..exceptions import PipeFrameColumnError, PipeFrameTypeError, PipeFrameValueError
 from ._common import _check_columns, _frame
 from .groupby import GroupBy
+from .joinby import JoinBy, _matched_rows, _non_equi_join
 
 _DATA_TYPES = (DataFrame, pd.DataFrame)
 _JOINABLE = (DataFrame, pd.DataFrame, GroupBy)
@@ -93,6 +94,17 @@ def _keys(
             [col for col in right if col not in y.columns], list(y.columns)
         ) from exc
     return left, right
+
+
+def _join_spec(by: Any, on: Any, left_on: Any, right_on: Any) -> JoinBy | None:
+    """The :func:`join_by` conditions given as ``by=`` (or ``on=``), if any."""
+    if not isinstance(by, JoinBy) and not isinstance(on, JoinBy):
+        return None
+    if by is not None and on is not None:
+        raise PipeFrameValueError("Use either by= or on= (they are the same), not both")
+    if left_on is not None or right_on is not None:
+        raise PipeFrameValueError("join_by() conditions replace left_on=/right_on=; drop them")
+    return by if isinstance(by, JoinBy) else on
 
 
 def _as_list(value: Any) -> list[Hashable]:
@@ -164,6 +176,25 @@ def _mutating_join(
     keep: bool = False,
 ) -> DataFrame:
     left_frame, right_frame = _data(x, "left"), _data(y, "right")
+    spec = _join_spec(by, on, left_on, right_on)
+    if spec is not None:
+        if spec.only_equal:  # plain keys: the usual join
+            equal = spec.equal
+            return _mutating_join(
+                how,
+                left_frame,
+                right_frame,
+                left_on=[cond.left for cond in equal],
+                right_on=[cond.right for cond in equal],
+                suffix=suffix,
+                validate=validate,
+                keep=keep,
+            )
+        if validate is not None:
+            raise PipeFrameValueError(
+                f"{how}_join: validate= only applies to joins on equal keys, not to {spec!r}"
+            )
+        return DataFrame(_non_equi_join(how, left_frame, right_frame, spec, suffix, keep))
     left, right = _keys(left_frame, right_frame, by, on, left_on, right_on)
     try:
         if left == right:
@@ -200,6 +231,24 @@ def _mutating_join(
 
 def _filtering_join(anti: bool, x: Any, y: Any, by: Any = None, **options: Any) -> DataFrame:
     left_frame, right_frame = _data(x, "left"), _data(y, "right")
+    spec = _join_spec(by, options.get("on"), options.get("left_on"), options.get("right_on"))
+    if spec is not None and not spec.only_equal:
+        options.pop("on", None)
+        if options:
+            raise PipeFrameTypeError(
+                f"Unexpected argument(s) for a filtering join: {', '.join(options)}"
+            )
+        found = _matched_rows(left_frame, right_frame, spec)
+        return DataFrame(left_frame[~found if anti else found])
+    if spec is not None:
+        options.pop("on", None)
+        by = {cond.left: cond.right for cond in spec.equal}
+        if len(by) < len(spec.equal):  # one x column compared with several y columns
+            options.update(
+                left_on=[cond.left for cond in spec.equal],
+                right_on=[cond.right for cond in spec.equal],
+            )
+            by = None
     left, right = _keys(
         left_frame,
         right_frame,
@@ -253,11 +302,13 @@ _JOIN_DOC = """
     ----------
     y : DataFrame
         The table to join with (``x`` is the data piped in).
-    by : str, list of str or dict, optional
+    by : str, list of str, dict or join_by(...), optional
         Join columns. A dict maps columns of ``x`` to columns of ``y``
         (``{{"customer_id": "id"}}``). By default all columns with the same
         name in both tables are used. ``on=`` is an alias, and
         ``left_on=``/``right_on=`` name the columns separately.
+        :func:`join_by` gives inequality, range and rolling conditions
+        (``join_by("ticker", "closest(time >= quote_time)")``).
     suffix : tuple of str, default ("_x", "_y")
         Added to non-key columns that exist in both tables.
     validate : {{"1:1", "1:m", "m:1", "m:m"}}, optional
@@ -270,6 +321,7 @@ _JOIN_DOC = """
     >>> orders >> {name}(customers, by="customer_id")
     >>> orders >> {name}(customers, by={{"cust_id": "id"}})
     >>> {name}(orders, customers, by="customer_id")  # eager form
+    >>> events >> {name}(periods, by=join_by("between(date, start, end)"))
 """
 
 

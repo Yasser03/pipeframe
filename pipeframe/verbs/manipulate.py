@@ -49,7 +49,7 @@ from ..exceptions import (
     PipeFrameTypeError,
     PipeFrameValueError,
 )
-from ._common import _check_columns, _frame, _unwrap
+from ._common import _check_columns, _frame, _grouped_by, _unwrap
 from .columns import (  # the selection helpers used to live here; keep them importable
     Across,
     Excluded,
@@ -151,7 +151,7 @@ def _define_grouped(
     return grouped._with_data(DataFrame(result))
 
 
-def define(*across_items: Across, **kwargs: Any) -> Verb:
+def define(*across_items: Across, by: Any = None, **kwargs: Any) -> Verb:
     """
     Create or modify columns.
 
@@ -164,6 +164,11 @@ def define(*across_items: Across, **kwargs: Any) -> Verb:
         ``new_column=value`` pairs. A value can be a string expression, a
         callable receiving the DataFrame, or a constant / array-like.
         Columns are created in order, so later expressions can use earlier ones.
+    by : str or list of str, optional
+        Group by these columns for this verb only and return ungrouped data:
+        ``define(share="sales / sum(sales)", by="store")`` is
+        ``group_by("store") >> define(...) >> ungroup()``. (``by`` cannot be a
+        new column's name; use :func:`rename` afterwards.)
 
     Returns
     -------
@@ -206,13 +211,14 @@ def define(*across_items: Across, **kwargs: Any) -> Verb:
     """
     _check_items(across_items, "define")
     scope = capture_scope(*kwargs.values(), _templates(across_items))
-    return Verb(
+    step = Verb(
         lambda df: _define_impl(df, scope, *across_items, **kwargs),
         "define",
         across_items,
         kwargs,
-        meta={"op": "define", "items": across_items, "kwargs": kwargs},
+        meta={"op": "define", "items": across_items, "kwargs": kwargs, "scope": scope},
     )
+    return _grouped_by(step, by)
 
 
 # Alias
@@ -332,7 +338,7 @@ def filter_rows(df: DataFrame | pd.DataFrame, *conditions: str | Callable[..., A
     return _filter_impl(df, capture_scope(*_condition_sources(conditions)), conditions)
 
 
-def filter(*conditions: str | Callable[..., Any]) -> Verb:
+def filter(*conditions: str | Callable[..., Any], by: Any = None) -> Verb:
     """
     Keep rows where every condition is true.
 
@@ -341,6 +347,9 @@ def filter(*conditions: str | Callable[..., Any]) -> Verb:
     *conditions : str or callable
         Boolean expressions (combined with AND) or callables returning a
         boolean Series. Use ``@name`` to reference Python variables.
+    by : str or list of str, optional
+        Evaluate the conditions per group of these columns and return ungrouped
+        data: ``filter("salary == max(salary)", by="dept")``.
 
     Notes
     -----
@@ -355,18 +364,21 @@ def filter(*conditions: str | Callable[..., Any]) -> Verb:
     >>> df >> filter("(age > 30) | (dept == 'IT')")
     >>> min_age = 30
     >>> df >> filter("age > @min_age")
+    >>> df >> filter("salary == max(salary)", by="dept")  # top earner of each department
     """
     scope = capture_scope(*_condition_sources(conditions))
     meta = {"op": "filter", "conditions": conditions, "scope": scope}
-    return Verb(lambda df: _filter_impl(df, scope, conditions), "filter", conditions, meta=meta)
+    step = Verb(lambda df: _filter_impl(df, scope, conditions), "filter", conditions, meta=meta)
+    return _grouped_by(step, by)
 
 
 #: Alias of :func:`filter` (reads well for SQL users).
-def where(*conditions: str | Callable[..., Any]) -> Verb:
+def where(*conditions: str | Callable[..., Any], by: Any = None) -> Verb:
     """Alias of :func:`filter`."""
     scope = capture_scope(*_condition_sources(conditions))
     meta = {"op": "filter", "conditions": conditions, "scope": scope}
-    return Verb(lambda df: _filter_impl(df, scope, conditions), "where", conditions, meta=meta)
+    step = Verb(lambda df: _filter_impl(df, scope, conditions), "where", conditions, meta=meta)
+    return _grouped_by(step, by)
 
 
 def _arrange_impl(df: Any, *columns: Any, **kwargs: Any) -> Any:
@@ -428,7 +440,7 @@ def arrange(*columns: Any, **kwargs: Any) -> Verb:
         "arrange",
         columns,
         kwargs,
-        meta={"op": "arrange", "columns": columns},
+        meta={"op": "arrange", "columns": columns, "kwargs": kwargs},
     )
 
 
@@ -454,12 +466,12 @@ def slice_rows(
 
 def head(n: int = 5) -> Verb:
     """First ``n`` rows (per group when applied to grouped data)."""
-    return Verb(lambda df: df.head(n), "head", (n,), meta={"op": "rows"})
+    return Verb(lambda df: df.head(n), "head", (n,), meta={"op": "rows", "end": "head", "n": n})
 
 
 def tail(n: int = 5) -> Verb:
     """Last ``n`` rows (per group when applied to grouped data)."""
-    return Verb(lambda df: df.tail(n), "tail", (n,), meta={"op": "rows"})
+    return Verb(lambda df: df.tail(n), "tail", (n,), meta={"op": "rows", "end": "tail", "n": n})
 
 
 def shape() -> Verb:
@@ -820,7 +832,7 @@ def _summarize_impl(
     return DataFrame(result.reset_index())
 
 
-def summarize(*across_items: Across, **kwargs: Any) -> Verb:
+def summarize(*across_items: Across, by: Any = None, **kwargs: Any) -> Verb:
     """
     Reduce groups (or the whole DataFrame) to summary rows.
 
@@ -836,10 +848,14 @@ def summarize(*across_items: Across, **kwargs: Any) -> Verb:
         ``prod``, ``first``, ``last``, ``nunique``/``n_distinct``, ``any``,
         ``all``, ``skew``, ``quantile(x, q)`` - with arithmetic. A callable
         receives each group as a DataFrame and returns a scalar.
+    by : str or list of str, optional
+        Summarize per group of these columns, without a separate
+        :func:`group_by`: ``summarize(avg="mean(salary)", by="dept")``.
 
     Examples
     --------
     >>> df >> group_by("dept") >> summarize(avg="mean(salary)", n="n()")
+    >>> df >> summarize(avg="mean(salary)", n="n()", by="dept")  # the same
     >>> (
     ...     df
     ...     >> group_by("dept")
@@ -854,13 +870,14 @@ def summarize(*across_items: Across, **kwargs: Any) -> Verb:
     """
     _check_items(across_items, "summarize")
     scope = capture_scope(*kwargs.values(), _templates(across_items))
-    return Verb(
+    step = Verb(
         lambda data: _summarize_impl(data, scope, *across_items, **kwargs),
         "summarize",
         across_items,
         kwargs,
         meta={"op": "summarize", "items": across_items, "kwargs": kwargs},
     )
+    return _grouped_by(step, by)
 
 
 # Alias (dplyr spelling)

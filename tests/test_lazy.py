@@ -22,11 +22,21 @@ from pipeframe import (
     lazy,
     left_join,
     pull,
+    read_csv,
+    read_parquet,
+    scan_csv,
+    scan_parquet,
     select,
     semi_join,
+    starts_with,
     summarize,
 )
-from pipeframe.exceptions import PipeFrameColumnError, PipeFrameTypeError
+from pipeframe.exceptions import (
+    PipeFrameColumnError,
+    PipeFrameExpressionError,
+    PipeFrameIOError,
+    PipeFrameTypeError,
+)
 
 
 @pytest.fixture
@@ -181,7 +191,7 @@ def test_filters_that_stay_in_place(orders, customers):
     cases = [
         (head(10), filter("qty > 2")),  # head picks rows by position
         (arrange("qty"), filter("amount > mean(amount)")),  # looks across rows
-        (define(big="qty > 3"), filter("big")),  # define is not understood
+        (define(big="qty > 3"), filter("big")),  # reads the new column
         (left_join(customers, by="customer_id", validate="m:1"), filter("qty > 2")),
         (arrange("qty"), filter(lambda d: d["qty"] > 2)),  # a callable
     ]
@@ -280,3 +290,250 @@ def test_joins_on_grouped_data_raise_as_usual(orders, customers):
     plan = lazy(orders >> group_by("qty")) >> left_join(customers, by="customer_id") >> count()
     with pytest.raises(PipeFrameTypeError, match="must not be grouped"):
         plan >> collect()
+
+
+# ---------------------------------------------------------------------------
+# Filters past define and select
+# ---------------------------------------------------------------------------
+
+
+def test_filter_moves_before_row_wise_defines_and_selects(orders):
+    eager, result, plan = run_both(
+        orders,
+        define(total="amount * qty", flag=True),
+        select("order_id", "qty", "total", "flag"),
+        filter("qty > 2"),
+    )
+    assert_same(eager, result)
+    text = plan.explain()
+    assert text.splitlines()[1].strip() == "1. filter('qty > 2')"
+    assert "moved before define(total='amount * qty', flag=True): it does not read the new" in text
+    assert list(eager.index) == list(result.index)
+
+
+def test_filters_stay_after_defines_and_selects_they_depend_on(orders):
+    limits = np.linspace(0, 300, 40)
+    cases = [
+        (define(total="amount * qty"), filter("total > 300")),  # reads the new column
+        (define(qty="qty * 2"), filter("qty > 4")),  # reads a replaced column
+        (define(share="amount / sum(amount)"), filter("qty > 2")),  # looks across rows
+        (define(rank="row_number()"), filter("qty > 2")),
+        (define(noise=lambda d: d["amount"] * 0), filter("qty > 2")),  # a callable
+        (define(order=np.arange(40)), filter("qty > 2")),  # an array lines up by position
+        (define(total="amount * qty", by="customer_id"), filter("qty > 2")),
+        (select(starts_with("q"), "amount"), filter("qty > 2")),  # not plain names
+        (arrange("qty"), filter("amount > @limits")),  # @limits pairs with rows by position
+    ]
+    for first, second in cases:
+        eager, result, plan = run_both(orders, first, second)
+        assert_same(eager, result)
+        assert "moved" not in plan.explain(), (first, second)
+    with pytest.raises(PipeFrameExpressionError):  # the column is gone: the error stays
+        lazy(orders) >> select("order_id") >> filter("qty > 2") >> collect()
+
+
+def test_sets_of_values_can_move(orders):
+    wanted = [1, 3, 5]
+    codes = {2, 4}
+    eager, result, plan = run_both(
+        orders,
+        arrange("amount"),
+        filter("customer_id in @wanted", "product_id.isin(@codes)", "customer_id != @wanted"),
+    )
+    assert_same(eager, result)
+    assert plan.explain().count("moved before arrange") == 3
+
+
+def test_split_conditions_keep_their_order(orders):
+    plan = lazy(orders) >> arrange("qty") >> filter("qty > 1", "amount > 50", "qty < 5")
+    lines = [line.strip() for line in plan.explain().splitlines()[1:] if line.strip()[0].isdigit()]
+    assert lines == [
+        "1. filter('qty > 1')",
+        "2. filter('amount > 50')",
+        "3. filter('qty < 5')",
+        "4. arrange('qty')",
+    ]
+    assert_same(
+        orders >> arrange("qty") >> filter("qty > 1", "amount > 50", "qty < 5"), plan.collect()
+    )
+
+
+def test_errors_in_conditions_run_together_name_every_step(orders):
+    with pytest.raises(PipeFrameExpressionError) as caught:
+        lazy(orders) >> filter("qty > 1") >> filter("nope > 2") >> collect()
+    if sys.version_info >= (3, 11):
+        notes = caught.value.__notes__
+        assert any(
+            "raised in lazy plan steps 1-2 of 2: filter('qty > 1'); filter('nope > 2')" in note
+            for note in notes
+        )
+
+
+def test_plan_header_counts_one_step(orders):
+    assert lazy(orders).__rshift__(head(3)).explain().splitlines()[0].endswith(": 1 step")
+
+
+# ---------------------------------------------------------------------------
+# arrange() >> head() as a top-n
+# ---------------------------------------------------------------------------
+
+
+def test_arrange_then_head_runs_as_a_top_n():
+    rng = np.random.default_rng(5)
+    data = DataFrame(
+        {
+            "x": rng.integers(0, 6, 200).astype(float),  # many ties
+            "when": pd.Timestamp("2024-01-01") + pd.to_timedelta(rng.integers(0, 9, 200), "D"),
+            "row": np.arange(200),
+        }
+    )
+    data.loc[[3, 50, 120], "x"] = np.nan
+    for sort, n in [
+        (arrange("x"), 7),
+        (arrange("-x"), 7),
+        (arrange(("desc", "x")), 12),
+        (arrange("when"), 5),
+        (arrange("x"), 199),  # reaches the missing values
+        (arrange("x"), 0),
+        (arrange("x"), 500),
+    ]:
+        eager, result, plan = run_both(data, sort, head(n))
+        assert_same(eager, result)
+        assert list(eager.index) == list(result.index)
+        text = plan.explain()
+        assert f"runs as a top-{n}: sorts only the rows that can be among the first {n}" in text
+        assert ") >> head(" in text.splitlines()[1]
+
+
+def test_top_n_falls_back_or_is_not_used(orders):
+    named = orders >> define(name="order_id.astype('str')")
+    cases = [
+        (orders >> group_by("customer_id"), (arrange("amount"), head(2)), True),  # per group
+        (named, (arrange("name"), head(3)), True),  # strings: a full sort
+        (orders, (arrange("qty", "amount"), head(3)), False),  # two columns
+        (orders, (arrange("amount", na_position="first"), head(3)), False),
+        (orders, (arrange("amount"), head(3.5)), False),
+    ]
+    for data, steps, rewritten in cases:
+        try:
+            eager = data
+            for verb in steps:
+                eager = eager >> verb
+        except Exception as exc:  # the lazy plan must raise the same way
+            plan = lazy(data)
+            for verb in steps:
+                plan = plan >> verb
+            with pytest.raises(type(exc)):
+                plan >> collect()
+            continue
+        _, result, plan = run_both(data, *steps)
+        assert_same(eager, result)
+        assert ("runs as a top-" in plan.explain()) is rewritten
+
+
+# ---------------------------------------------------------------------------
+# scan_csv() / scan_parquet()
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def orders_csv(tmp_path, orders):
+    path = tmp_path / "orders.csv"
+    orders.to_pandas().to_csv(path, index=False)
+    return path
+
+
+def test_scan_csv_reads_only_the_columns_used(orders_csv):
+    steps = (filter("qty > 2"), summarize(total="sum(amount)", by="customer_id"))
+    plan = scan_csv(orders_csv)
+    eager = read_csv(orders_csv)
+    for verb in steps:
+        plan, eager = plan >> verb, eager >> verb
+    text = plan.explain()
+    assert text.splitlines()[0] == f"lazy plan for scan_csv({str(orders_csv)!r}): 2 steps"
+    assert "reads 3 of 5 columns: customer_id, amount, qty" in text
+    assert_same(eager, plan >> collect())
+    assert repr(plan).startswith("lazy plan for scan_csv(")
+
+
+def test_scan_csv_choices(tmp_path, orders_csv):
+    every = scan_csv(orders_csv) >> filter("qty > 2")  # no final projection
+    assert "reads every column" in every.explain()
+    assert_same(read_csv(orders_csv) >> filter("qty > 2"), every >> collect())
+
+    counted = scan_csv(orders_csv) >> count()
+    assert "reads 1 of 5 columns: order_id" in counted.explain()
+    assert (counted >> collect())["n"].to_list() == [40]
+
+    chosen = scan_csv(orders_csv, usecols=["order_id", "qty"]) >> select("qty")
+    assert "reads every column" in chosen.explain()  # the user's usecols win
+    assert (chosen >> collect()).columns.tolist() == ["qty"]
+
+    dated = tmp_path / "dated.csv"
+    dated.write_text("id,when,note\n1,2024-01-02,a\n2,2024-03-04,b\n")
+    plan = scan_csv(dated, parse_dates=["when"]) >> select("id")
+    assert "reads 2 of 3 columns: id, when" in plan.explain()  # read_csv needs the date column
+    assert (plan >> collect())["id"].to_list() == [1, 2]
+
+
+def test_scan_errors_say_where_they_happened(tmp_path):
+    with pytest.raises(PipeFrameIOError) as caught:
+        scan_csv(tmp_path / "missing.csv") >> filter("x > 1") >> collect()
+    if sys.version_info >= (3, 11):
+        assert any("raised while reading scan_csv(" in note for note in caught.value.__notes__)
+
+
+@pytest.fixture
+def orders_parquet(tmp_path, orders):
+    pytest.importorskip("pyarrow")
+    path = tmp_path / "orders.parquet"
+    orders.to_pandas().to_parquet(path)
+    return path
+
+
+def test_scan_parquet_prunes_columns_and_filters_while_reading(orders_parquet):
+    plan = (
+        scan_parquet(orders_parquet)
+        >> filter("qty > 2", "amount < 200")
+        >> select("order_id", "qty", "amount")
+    )
+    text = plan.explain()
+    assert "reads 3 of 5 columns: order_id, amount, qty" in text
+    assert "filters while reading: 'qty > 2'" in text
+    assert "filters while reading: 'amount < 200'" in text
+    result = plan >> collect()
+    eager = (
+        read_parquet(orders_parquet)
+        >> filter("qty > 2", "amount < 200")
+        >> select("order_id", "qty", "amount")
+    )
+    assert_same(eager, result)
+    assert list(result.index) == list(range(len(result)))  # renumbered by the read
+
+
+def test_scan_parquet_filters_keep_missing_values_as_pandas_does(tmp_path):
+    pytest.importorskip("pyarrow")
+    path = tmp_path / "missing.parquet"
+    pd.DataFrame(
+        {"s": ["a", None, "b", "c"], "x": [1.0, np.nan, 3.0, 4.0], "k": [1, 2, 3, 4]}
+    ).to_parquet(path)
+    low = 2
+    for conditions in [
+        ("s != 'a'",),
+        ("s not in ['a', 'b']",),
+        ("x > @low",),
+        ("x != 3",),
+        ("k > 1 and s == 'c'",),
+        ("k == 1 or x > 3",),
+        ("s.str.len() > 0",),  # not translated: runs on every row read
+    ]:
+        plan = scan_parquet(path) >> filter(*conditions)
+        assert_same(read_parquet(path) >> filter(*conditions), plan >> collect())
+
+
+def test_scan_parquet_respects_the_users_options(orders_parquet):
+    chosen = scan_parquet(orders_parquet, columns=["order_id", "qty"]) >> filter("qty > 2")
+    text = chosen.explain()
+    assert "reads every column" in text
+    assert "filters while reading" not in text
+    assert (chosen >> collect()).columns.tolist() == ["order_id", "qty"]

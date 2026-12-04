@@ -28,7 +28,7 @@ from ..core.dataframe import DataFrame
 from ..core.expressions import capture_scope, evaluate
 from ..core.verb import Verb
 from ..exceptions import PipeFrameTypeError, PipeFrameValueError
-from ._common import _check_columns, _frame, _unwrap
+from ._common import _check_columns, _frame, _grouped_by, _unwrap
 from .groupby import GroupBy
 
 _MARK = "_pf_complete"
@@ -430,7 +430,7 @@ def _stack(pieces: list[pd.Series], data: pd.DataFrame, col: Hashable) -> pd.Ser
     return data[col].iloc[0:0] if col in data.columns else pd.Series(dtype=object)
 
 
-def reframe(**outputs: Any) -> Verb:
+def reframe(*, by: Any = None, **outputs: Any) -> Verb:
     """
     Summaries that return any number of rows per group, like dplyr's ``reframe()``.
 
@@ -447,6 +447,8 @@ def reframe(**outputs: Any) -> Verb:
         (``"x.nlargest(3)"``, ``"quantile(x, [0.25, 0.5, 0.75])"``,
         ``"mean(x)"``), a callable receiving each group as a DataFrame, or a
         constant list such as ``q=[0.25, 0.5, 0.75]`` that labels the rows.
+    by : str or list of str, optional
+        Group by these columns for this verb only (instead of :func:`group_by`).
 
     Examples
     --------
@@ -456,6 +458,7 @@ def reframe(**outputs: Any) -> Verb:
     ...     >> reframe(q=[0.25, 0.5, 0.75], salary="quantile(salary, [0.25, 0.5, 0.75])")
     ... )
     >>> sales >> group_by("store") >> reframe(top_revenue="revenue.nlargest(3)")
+    >>> sales >> reframe(top_revenue="revenue.nlargest(3)", by="store")  # the same
     >>> orders >> reframe(status="status.unique()")
     """
     if not outputs:
@@ -498,7 +501,7 @@ def reframe(**outputs: Any) -> Verb:
         result = pd.DataFrame({col: _stack(pieces, data, col) for col, pieces in columns.items()})
         return DataFrame(result.reset_index(drop=True))
 
-    return Verb(apply, "reframe", (), outputs)
+    return _grouped_by(Verb(apply, "reframe", (), outputs), by)
 
 
 # ---------------------------------------------------------------------------

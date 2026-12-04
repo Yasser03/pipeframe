@@ -24,7 +24,7 @@ from ..core.expressions import capture_scope, evaluate, group_codes
 from ..core.series import Series
 from ..core.verb import Verb
 from ..exceptions import PipeFrameValueError
-from ._common import _check_columns, _frame, _unwrap
+from ._common import _check_columns, _frame, _grouped_by, _unwrap
 from .groupby import GroupBy
 
 
@@ -251,6 +251,7 @@ def slice_max(
     *,
     prop: float | None = None,
     with_ties: bool = True,
+    by: Any = None,
 ) -> Verb:
     """
     The rows with the largest values of ``order_by`` (per group on grouped data).
@@ -266,6 +267,8 @@ def slice_max(
     with_ties : bool, default True
         Keep every row tied with the last one kept, so more than ``n`` rows can
         be returned. ``False`` breaks ties by row order.
+    by : str or list of str, optional
+        Pick the rows per group of these columns and return ungrouped data.
 
     Rows come out largest first (group by group), keep their index, and stay
     grouped. Rows where ``order_by`` is missing are never kept.
@@ -274,6 +277,7 @@ def slice_max(
     --------
     >>> df >> slice_max("salary", n=3)  # three best-paid employees
     >>> df >> group_by("dept") >> slice_max("salary")  # best paid per department
+    >>> df >> slice_max("salary", by="dept")  # the same, ungrouped
     >>> df >> slice_max("revenue / cost", prop=0.1)  # top 10% by margin
     """
     n = _slice_options(n, prop, "slice_max")
@@ -281,13 +285,14 @@ def slice_max(
     shown = {key: value for key, value in (("n", n), ("prop", prop)) if value is not None}
     if not with_ties:
         shown["with_ties"] = False
-    return Verb(
+    step = Verb(
         lambda df: _slice_by(df, order_by, n, prop, with_ties, True, scope),
         "slice_max",
         (order_by,),
         shown,
         meta={"op": "slice", "order_by": order_by},
     )
+    return _grouped_by(step, by)
 
 
 def slice_min(
@@ -296,6 +301,7 @@ def slice_min(
     *,
     prop: float | None = None,
     with_ties: bool = True,
+    by: Any = None,
 ) -> Verb:
     """
     The rows with the smallest values of ``order_by`` (per group on grouped data).
@@ -312,13 +318,14 @@ def slice_min(
     shown = {key: value for key, value in (("n", n), ("prop", prop)) if value is not None}
     if not with_ties:
         shown["with_ties"] = False
-    return Verb(
+    step = Verb(
         lambda df: _slice_by(df, order_by, n, prop, with_ties, False, scope),
         "slice_min",
         (order_by,),
         shown,
         meta={"op": "slice", "order_by": order_by},
     )
+    return _grouped_by(step, by)
 
 
 # ---------------------------------------------------------------------------
