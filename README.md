@@ -48,8 +48,10 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... per group in `define` and `filter`
 - 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any(...)`, `if_all(...)`
 - ⏱️ **Time Series** - rolling windows over time (`'7D'`), `floor_date()` buckets, `lag`, `pct_change`, `fill`
-- 🧩 **Complete & Nest** - `complete()` adds the missing combinations (weeks without sales); `nest()` / `unnest()` for per-group models and list columns
-- 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')` ends a pipeline with a matplotlib chart, one series per group
+- 🧩 **Complete & Nest** - `complete()` adds the missing combinations (weeks without sales); `expand()` / `crossing()` build grids; `nest()` / `unnest()` for per-group models and list columns
+- 📐 **Multi-row Summaries** - `reframe()` returns several rows per group: quantiles, top-n, distinct values
+- 💤 **Lazy Pipelines** - `lazy(df) >> ... >> collect()` moves filters before joins and drops unused columns; `.explain()` shows the plan
+- 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')` ends a pipeline with a matplotlib chart, one series per group, with `facet=` small multiples
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
 - 🧪 **Tested on pandas 2.0 - 3.x** - and numpy 1.23 - 2.x, Python 3.10 - 3.14
@@ -297,6 +299,82 @@ refined further. `kind` is `'line'`, `'scatter'`, `'bar'`, `'barh'`, `'area'`,
 in `x` order, dates get compact labels, a legend appears when there are two or more
 series, and styling follows your matplotlib settings. Extra keywords go to
 matplotlib (`alpha=0.5`, `bins=20`, `ax=axes[1]`). Needs `pip install "pipeframe[plot]"`.
+
+```python
+sales >> plot('date', 'revenue', color='store', facet='month', ncols=2)   # one panel per month
+```
+
+`facet=` draws small multiples: one panel per value (or combination of values) of
+the facet columns. The panels share their axes, histogram bins and bar categories,
+the figure has one legend, and each series keeps its colour in every panel, so a
+store is the same colour wherever it appears. It returns an array of the panels' Axes.
+
+### Grids: `expand()` / `crossing()`
+
+```python
+sales >> expand('store', 'week')                    # every store x every week seen in the data
+sales >> expand('store', 'week') >> anti_join(sales, by=['store', 'week'])   # store-weeks without sales
+stock >> expand(('product', 'category'), size=['S', 'M', 'L'])   # existing pairs x a new column
+crossing(store=['a', 'b'], size=['S', 'M', 'L'])    # a new DataFrame of every combination
+```
+
+`expand()` is the grid that `complete()` fills in, on its own: the other columns are
+left out. Its arguments work as in `complete()`, and `column=values` may add a new
+column. On grouped data each group gets its own grid. `crossing()` makes a frame from
+scratch; its values are deduplicated and sorted (a categorical keeps its own order),
+and tables passed to it take part with their distinct rows.
+
+### Several rows per group: `reframe()`
+
+```python
+employees >> group_by('dept') >> reframe(q=[0.25, 0.5, 0.75], salary='quantile(salary, [0.25, 0.5, 0.75])')
+#   dept     q     salary
+# 0  Eng  0.25   67435.00
+# 1  Eng  0.50   92944.50
+# 2  Eng  0.75  113085.50
+# 3   HR  0.25   93921.75
+# ...
+sales >> group_by('store') >> reframe(top='revenue.nlargest(3)')
+```
+
+Like `summarize()`, but each output may give any number of values: a list, an array or
+a Series. Outputs of a group must have the same length, or length 1 (repeated). The
+result is ungrouped.
+
+### Lazy pipelines: `lazy()` / `collect()`
+
+```python
+plan = (lazy(orders)
+    >> left_join(customers, by='customer_id')
+    >> filter('order_amount > 100', "customer_city == 'Leeds'")
+    >> group_by('customer_status')
+    >> summarize(total='sum(order_amount)', orders='n()'))
+
+print(plan.explain())
+# lazy plan for data of 400 x 7: 5 steps
+#   1. filter('order_amount > 100')
+#        - moved before left_join(<table 39x5>, by='customer_id'): it only reads columns of the left table
+#   2. left_join(<table 39x5>, by='customer_id')
+#        - joins only the columns used later (and the keys): customer_city, customer_status, order_amount
+#   3. filter("customer_city == 'Leeds'")
+#   4. group_by('customer_status')
+#   5. summarize(total='sum(order_amount)', orders='n()')
+
+result = plan >> collect()          # or plan.collect()
+```
+
+`lazy()` records the verbs instead of running them; `collect()` runs an optimised
+plan that gives the same result:
+
+- a filter that looks at each row on its own runs before the sorts, groupings and
+  joins in front of it, as long as it only reads columns of the left table. A filter on
+  the right table of an inner join filters that table before the join;
+- when the pipeline ends with `select`, `summarize`, `count` or `pull`, the columns no
+  later step reads are left out of both tables before each join.
+
+Filters that look across rows (`mean()`, `lag()`, ranks), `head()`, `define()`, callables
+and your own verbs stay where they are, and nothing moves across them. `collect()` on
+data that is not lazy does nothing, so a pipeline ending with it works both ways.
 
 ### pandas-style expressions
 
@@ -743,18 +821,20 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ Time-based windows (`rolling_mean(x, '7D', on=date)`) and `floor_date()` time buckets
 - ✅ `slice_max` / `slice_min`
 - ✅ `complete()` / `full_seq()`, `nest()` / `unnest()` and the `plot()` verb
+- ✅ Lazy pipelines that push filters before joins and drop unused columns
+- ✅ Small multiples: `plot(..., facet='region')`
+- ✅ `expand()` / `crossing()` grids and `reframe()` multi-row summaries
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] Lazy pipelines that push filters before joins and drop unused columns
-- [ ] Small multiples: `plot(..., facet='region')`
-- [ ] `expand()` / `crossing()` to build grids of values without the data rows
-- [ ] `reframe()`: summaries that return several rows per group (quantiles, top-n lists)
+- [ ] Lazy scans: `scan_csv()` / `scan_parquet()` that read only the columns and rows a plan uses
+- [ ] More lazy rewrites: filters past `define` and `select`, `arrange() >> head()` as a top-n
+- [ ] Inequality and rolling joins: `join_by('date >= start')`, nearest-date (as-of) joins
+- [ ] Per-verb grouping: `summarize(..., by='store')`, `define(..., by=...)`
 
 ### Future (v1.0.0)
-- [ ] Lazy evaluation engine
-- [ ] Alternative backends (Polars, DuckDB)
+- [ ] Alternative backends running lazy plans (Polars, DuckDB)
 - [ ] Distributed computing support
 - [ ] Interactive data exploration tools
 - [ ] SQL generation from pipes

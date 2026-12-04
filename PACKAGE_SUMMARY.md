@@ -15,7 +15,7 @@ This is a complete, production-ready Python package ready for GitHub and PyPI pu
 
 ```
 pipeframe/
-├── pipeframe/                  # Main package (~9,200 lines of Python)
+├── pipeframe/                  # Main package (~10,200 lines of Python)
 │   ├── __init__.py            # Public API; __version__ read from package metadata
 │   ├── _compat.py             # pandas 2.x / 3.x compatibility shims
 │   ├── exceptions.py          # Custom exception hierarchy (with "did you mean" hints)
@@ -34,22 +34,24 @@ pipeframe/
 │   │   ├── columns.py         # Selection helpers, across(), if_any(), if_all()
 │   │   ├── join.py            # left/right/inner/full/semi/anti/cross joins, bind_rows/cols
 │   │   ├── tidy.py            # count, drop, pull, sample, slice_max/min, drop_na, fill_na, fill
-│   │   ├── structure.py       # complete, full_seq, nest, unnest
-│   │   ├── plot.py            # plot(): the pipeline-ending chart verb (matplotlib)
+│   │   ├── structure.py       # complete, expand, crossing, full_seq, reframe, nest, unnest
+│   │   ├── plot.py            # plot(): the pipeline-ending chart verb, with facet= panels
+│   │   ├── lazy.py            # lazy() / collect(): filter pushdown and column pruning
 │   │   └── reshape.py         # pivot_longer/wider, separate, unite, ...
 │   ├── io/
 │   │   └── readers.py         # Readers and writers
 │   └── utils/
 │       └── helpers.py         # Pipeline profiling / debugging helpers
-├── tests/                     # 260 tests (pytest + Hypothesis)
+├── tests/                     # 293 tests (pytest + Hypothesis)
 │   ├── test_basic.py          # Core behaviour
 │   ├── test_verbs.py          # Verbs, pipelines, pandas interop, @variables
 │   ├── test_windows.py        # Grouped verbs, aggregates, window and time functions
 │   ├── test_join.py           # Joins, bind_rows, bind_cols
 │   ├── test_across.py         # Selectors, across(), if_any(), if_all()
 │   ├── test_tidy.py           # count, drop, pull, sample, slice_max/min, missing values
-│   ├── test_structure.py      # complete, full_seq, nest, unnest
-│   ├── test_plot.py           # plot() (Agg backend)
+│   ├── test_structure.py      # complete, expand, crossing, full_seq, reframe, nest, unnest
+│   ├── test_plot.py           # plot() and facets (Agg backend)
+│   ├── test_lazy.py           # lazy plans: pushdown, pruning, equivalence with eager runs
 │   ├── test_summarize.py      # Aggregation planner
 │   ├── test_security.py       # Known expression-escape attempts
 │   ├── test_compat.py         # pandas 2.0 - 3.x behaviour
@@ -71,11 +73,12 @@ pipeframe/
 
 ## ✨ Key Features
 
-### 1. Complete Implementation (~9,200 lines)
+### 1. Complete Implementation (~10,200 lines)
 - ✅ Core DataFrame, Series, Index classes
-- ✅ 95 exported verbs, helpers and classes
+- ✅ 101 exported verbs, helpers and classes
 - ✅ Joins, grouped verbs, window functions and `across()`
-- ✅ `complete()`, `nest()` / `unnest()` and the `plot()` verb
+- ✅ `complete()`, `expand()` / `crossing()`, `reframe()`, `nest()` / `unnest()` and the `plot()` verb with small multiples
+- ✅ Lazy pipelines with filter pushdown and column pruning (`lazy()` / `collect()` / `.explain()`)
 - ✅ 11 data readers + 4 writers
 - ✅ 11 reshape operations
 - ✅ Complete GroupBy functionality
@@ -300,9 +303,9 @@ data, manipulation, pandas, dplyr, pipe, dataframe, tidyverse, grammar, data-sci
 
 ## 📊 Package Statistics
 
-- **Python Code**: ~9,200 lines in the package
+- **Python Code**: ~10,200 lines in the package
 - **Documentation**: 50+ KB
-- **Tests**: 260 (pytest + Hypothesis), on pandas 2.0 - 3.x and numpy 1.23 - 2.x
+- **Tests**: 293 (pytest + Hypothesis), on pandas 2.0 - 3.x and numpy 1.23 - 2.x
 - **Type Hints**: 100% (checked with mypy)
 - **Dependencies**: pandas, numpy (+ optional: openpyxl, pyarrow, sqlalchemy, matplotlib)
 - **Python Support**: 3.10, 3.11, 3.12, 3.13, 3.14

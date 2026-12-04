@@ -43,6 +43,8 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [slice_max() and slice_min()](#slice_max-and-slice_min)
    - [drop_na(), fill_na() and fill()](#drop_na-fill_na-and-fill)
    - [complete() and full_seq()](#complete-and-full_seq)
+   - [expand() and crossing()](#expand-and-crossing)
+   - [reframe()](#reframe)
    - [nest() and unnest()](#nest-and-unnest)
 7. [Reshape Operations](#reshape-operations)
    - [pivot_longer()](#pivot_longer)
@@ -58,8 +60,10 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
    - [if_any() and if_all()](#if_any-and-if_all)
 10. [Charts](#charts)
     - [plot()](#plot)
-11. [I/O Operations](#io-operations)
-12. [Utility Functions](#utility-functions)
+11. [Lazy Pipelines](#lazy-pipelines)
+    - [lazy() and collect()](#lazy-and-collect)
+12. [I/O Operations](#io-operations)
+13. [Utility Functions](#utility-functions)
 
 ---
 
@@ -886,6 +890,9 @@ left_join(y, by=None, *, on=None, left_on=None, right_on=None,
 The key columns appear once. `right_join` and `full_join` fill keys that exist
 only in `y` into the `x` key column. Grouped data must be ungrouped first.
 
+Rows come in the order of `x`; a row of `x` with several matches in `y` repeats in
+the order of `y`. The order is the same on every supported pandas version.
+
 ```python
 orders >> left_join(customers, by='customer_id')
 orders >> inner_join(products, by={'product_id': 'id'})
@@ -1102,6 +1109,63 @@ per_store >> define(days=lambda d: d['data'].map(len))
 per_store >> unnest('data')
 orders >> unnest('items')                         # one row per item
 orders >> unnest('items', 'quantities')
+```
+
+### expand() and crossing()
+
+```python
+expand(*columns, **values) -> Verb
+crossing(*tables, **values) -> DataFrame
+```
+
+`expand()` returns the grid of combinations that `complete()` fills in, without the
+other columns, like tidyr's `expand()`. Arguments work as in `complete()`:
+
+- a column name combines all of its values (all categories of a categorical column);
+- a tuple of names only uses the combinations that exist;
+- `column=values` gives the values (a list, an array, `full_seq(step)`), in their
+  order. A name that is not a column adds a new column.
+
+Rows come out sorted by the values found in the data, with a fresh index. On grouped
+data each group gets its own grid, the grouping columns come first and the result
+stays grouped.
+
+`crossing()` is not a verb: it builds a new DataFrame of every combination of the
+values given as `column=values`. Values are deduplicated and sorted (a categorical
+keeps the order of its categories); the first column varies slowest. A table passed
+positionally takes part with its distinct rows.
+
+```python
+sales >> expand('store', 'week')
+sales >> expand('store', 'week') >> anti_join(sales, by=['store', 'week'])   # store-weeks without sales
+sales >> group_by('store') >> expand(week=full_seq('week'))                 # each store's own range
+stock >> expand(('product', 'category'), size=['S', 'M', 'L'])
+crossing(store=['a', 'b'], week=pd.date_range('2024-01-01', periods=4, freq='7D'))
+crossing(sizes, colours)                                                     # every size in every colour
+```
+
+### reframe()
+
+```python
+reframe(**outputs) -> Verb
+```
+
+Like `summarize()`, but each output may give any number of rows per group, like
+dplyr's `reframe()`. Each `name=value` is one of:
+
+- an expression evaluated on each group: `'quantile(salary, [0.25, 0.5, 0.75])'`,
+  `'revenue.nlargest(3)'`, `'status.unique()'`, or a single value such as `'mean(x)'`;
+- a callable receiving each group as a DataFrame;
+- a constant list, such as `q=[0.25, 0.5, 0.75]`, which labels the rows.
+
+The outputs of a group must have the same length, or length 1 (repeated); otherwise
+the error names the group and the lengths. A group may give no rows. The grouping
+columns are repeated on every row, and the result is ungrouped with a fresh index.
+
+```python
+employees >> group_by('dept') >> reframe(q=[0.25, 0.5, 0.75], salary='quantile(salary, [0.25, 0.5, 0.75])')
+sales >> group_by('store') >> reframe(top='revenue.nlargest(3)')
+orders >> reframe(customer_id='customer_id.unique()')
 ```
 
 ---
@@ -1472,10 +1536,12 @@ df >> define(flag=if_else(if_any(starts_with('test_'), '_ == "fail"'), 'check', 
 ### plot()
 
 ```python
-plot(x=None, y=None, *, kind='line', color=None, title=None, ax=None, **kwargs) -> Verb
+plot(x=None, y=None, *, kind='line', color=None, facet=None, ncols=None,
+     title=None, ax=None, **kwargs) -> Verb
 ```
 
-Ends a pipeline with a matplotlib chart and returns the `Axes`. Needs matplotlib:
+Ends a pipeline with a matplotlib chart and returns the `Axes` (with `facet`, an
+array of the panels' Axes). Needs matplotlib:
 `pip install "pipeframe[plot]"`.
 
 | Argument | Meaning |
@@ -1484,7 +1550,9 @@ Ends a pipeline with a matplotlib chart and returns the `Axes`. Needs matplotlib
 | `y` | A column, an expression (`'revenue / 1000'`, `'revenue - mean(revenue)'`) or a list of them. Defaults to every other numeric column. |
 | `kind` | `'line'`, `'scatter'`, `'bar'`, `'barh'`, `'area'`, `'hist'` or `'box'`. |
 | `color` | Column(s) that split the rows into series, one colour and legend entry each. On grouped data the groups are the series. |
-| `title`, `ax` | Chart title; an existing Axes to draw on. |
+| `facet` | Column(s) that split the rows into small multiples, one panel per value. |
+| `ncols` | Panels per row with `facet` (default: up to 3). |
+| `title`, `ax` | Chart title (the figure title with `facet`); an existing Axes to draw on (not with `facet`). |
 | `**kwargs` | Passed to the matplotlib call: `alpha=0.5`, `marker='o'`, `bins=20`, `linewidth=2`, ... |
 
 - Expressions are evaluated like in `define()`, per group on grouped data, and may
@@ -1495,6 +1563,10 @@ Ends a pipeline with a matplotlib chart and returns the `Axes`. Needs matplotlib
 - A legend appears when there are two or more series. With more series than colours
   in the matplotlib colour cycle, a warning suggests filtering or splitting the chart.
 - Colours, fonts and sizes come from your matplotlib style (`plt.style.use(...)`).
+- With `facet`, the panels share their axes, histogram bins and bar categories, and
+  the figure has one legend. Each series keeps the same colour in every panel. Panels
+  are titled by their value, with the column name for numbers and dates
+  (`month = 3`). Unused cells of the grid are removed.
 
 ```python
 sales >> group_by('store') >> plot('date', 'revenue')
@@ -1503,6 +1575,60 @@ sales >> group_by('store') >> summarize(total='sum(revenue)') >> plot('store', '
 employees >> plot(y='salary', kind='hist', color='dept', bins=20, alpha=0.6)
 ax = sales >> plot('date', 'revenue', kind='scatter')
 ax.set_ylim(0, None)
+panels = sales >> plot('date', 'revenue', color='store', facet='month', ncols=2)
+panels[0].set_ylim(0, None)                     # the panels share their axes
+```
+
+---
+
+## Lazy Pipelines
+
+### lazy() and collect()
+
+```python
+lazy(data) -> LazyFrame
+collect() -> Verb
+LazyFrame.collect()
+LazyFrame.explain() -> str
+```
+
+`lazy(data)` records the verbs piped into it instead of running them. `collect()`
+(or `.collect()`) plans them and runs the plan; the result is the same as running
+the verbs in order. `.explain()` returns the plan as text, with a note on each step
+that the planner changed. `collect()` piped into data that is not lazy does nothing.
+
+The planner makes two changes:
+
+- **Filters move earlier.** A condition that looks at each row on its own (no
+  aggregates such as `mean()`, no window functions such as `lag()` or ranks) moves
+  before the `filter`, `arrange`, `group_by`, `semi_join`/`anti_join` and
+  `left_join`/`inner_join` steps in front of it, as long as it only reads columns of
+  the left table. A condition that only reads columns of the right table of an inner
+  join filters that table before the join. A `filter()` with several conditions is
+  split, unless one of them looks across rows.
+- **Unused columns are dropped before joins.** When the pipeline ends with `select`,
+  `summarize`, `count` or `pull`, each mutating join only takes the keys and the
+  columns that later steps read, from both tables. A column made by a suffix
+  (`amount_x`) keeps its source column.
+
+Nothing moves across a step the planner does not understand: `head`/`tail`,
+`define`, callables, filters with callables, joins with `validate=`, right and full
+joins and your own verbs. When a filter moves before a join, the rows are numbered
+`0..n-1` as the join numbers them, where running the steps in order leaves gaps.
+If a step fails, the error notes which step of the plan raised it (Python 3.11+).
+
+```python
+plan = (lazy(orders)
+    >> left_join(customers, by='customer_id')
+    >> filter('order_amount > 100', "customer_city == 'Leeds'")
+    >> group_by('customer_status')
+    >> summarize(total='sum(order_amount)'))
+print(plan.explain())
+result = plan >> collect()
+
+report = filter('order_amount > 100') >> count('customer_id') >> collect()
+orders >> report              # works eagerly too
+lazy(orders) >> report        # and lazily
 ```
 
 ---

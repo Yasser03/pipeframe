@@ -88,9 +88,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `y` may be an expression (evaluated per group) or a list of columns;
   - one series per group or `color=` value, with a legend from two series on;
   - lines are drawn in `x` order, dates get compact labels;
-  - styling comes from matplotlib, and extra keywords are passed through.
+  - styling comes from matplotlib, and extra keywords are passed through;
+  - `facet=` draws small multiples (`ncols=` panels per row). The panels share axes,
+    histogram bins and bar categories, and there is one legend for the figure. A
+    series keeps its colour in every panel. It returns an array of Axes.
 
   Needs the `plot` extra (`pip install "pipeframe[plot]"`).
+- **`expand()`** gives the grid of combinations that `complete()` fills in, without the
+  other columns (per group on grouped data). `column=values` may add a new column.
+  **`crossing(*tables, **values)`** builds a DataFrame of every combination of the
+  values given (deduplicated and sorted); tables take part with their distinct rows.
+- **`reframe()`**: summaries that return any number of rows per group, such as
+  `reframe(q=[0.25, 0.5, 0.75], salary='quantile(salary, [0.25, 0.5, 0.75])')`.
+  Outputs of length 1 are repeated; mismatched lengths raise an error naming the group.
+- **Lazy pipelines.** `lazy(df) >> ... >> collect()` records the verbs, then runs an
+  optimised plan with the same result:
+  - row-wise filters run before the sorts, groupings, filtering joins and joins in
+    front of them, when they only read columns of the left table;
+  - a filter on the right table of an inner join filters that table before the join;
+  - when the pipeline ends with `select`, `summarize`, `count` or `pull`, columns that
+    no later step reads are left out of both tables before each join.
+
+  `.explain()` prints the plan and why each step moved. `collect()` on data that is not
+  lazy does nothing, so a pipeline ending with it works both ways.
+- Verbs carry a `meta` description of what they do, which the lazy planner reads.
 - `rename({old: new})` accepts a dict as well as `new='old'` keywords.
 - `summarize` accepts method-style aggregates (`'sku.nunique()'`, `'(price * qty).sum()'`).
 - Grouped data prints with a `# Groups: dept [3]` header, also in notebooks.
@@ -144,6 +165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pivot_table` and grouped operations no longer emit `observed=` FutureWarnings.
 - `separate(extra="merge")` and `convert=True` behaved incorrectly. Its warnings now point at the caller.
 - `__version__` is read from the installed package metadata instead of a hard-coded string.
+- Inner joins keep the row order of `x`, then of `y` for a row with several matches, on
+  every pandas version. pandas < 2.2 grouped the rows by key, and later versions mixed
+  up the matches on some inputs, such as a filtered `x` with repeated keys in `y`.
+- Joins on an empty table keep the usual column order on pandas 2.0.
+- `unnest()` of cells holding plain pandas DataFrames dropped rows on pandas 2.
 
 ### Changed
 - Project management moved to **uv**:
@@ -271,13 +297,13 @@ First production-ready release of PipeFrame - a modern data manipulation library
 ## Upcoming Releases
 
 ### [0.4.0] - Planned
-- Lazy pipelines that push filters before joins and drop unused columns
-- Small multiples: `plot(..., facet=...)`
-- `expand()` / `crossing()` grids and `reframe()` for multi-row summaries
+- Lazy scans: `scan_csv()` / `scan_parquet()` that read only the columns and rows a plan uses
+- More lazy rewrites: filters past `define` and `select`, and `head()` after `arrange()` as a top-n
+- Inequality and rolling joins: `join_by('date >= start')`, nearest-date (as-of) joins
+- Per-verb grouping: `summarize(..., by='store')`, `define(..., by=...)`
 
 ### Later
-- Lazy evaluation and query optimisation over pipelines
-- Alternative backends (Polars, DuckDB)
+- Alternative backends running lazy plans (Polars, DuckDB)
 - SQL generation from pipes
 - Stable 1.0 API
 

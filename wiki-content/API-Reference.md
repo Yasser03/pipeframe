@@ -15,6 +15,7 @@ Complete reference for all PipeFrame functions and classes.
 - [Sorting & Ordering](#sorting--ordering)
 - [Reshaping](#reshaping)
 - [Charts](#charts)
+- [Lazy Pipelines](#lazy-pipelines)
 - [Utilities](#utilities)
 
 ---
@@ -548,6 +549,49 @@ per_store >> unnest('data')
 orders >> unnest('items', keep_empty=True)               # keep orders without items
 ```
 
+### expand() / crossing()
+
+The grid of combinations that `complete()` fills in, without the other columns;
+`crossing()` builds one from scratch.
+
+```python
+df >> expand(*columns, **values)
+crossing(*tables, **values)          # returns a DataFrame
+```
+
+**Examples:**
+```python
+# Every store x every week seen
+sales >> expand('store', 'week')
+
+# Store-weeks with no sales
+sales >> expand('store', 'week') >> anti_join(sales, by=['store', 'week'])
+
+# A new column of values in the order given
+stock >> expand(('product', 'category'), size=['S', 'M', 'L'])
+
+# Every combination, deduplicated and sorted
+crossing(store=['a', 'b'], size=['S', 'M', 'L'])
+```
+
+### reframe()
+
+Like `summarize()`, but each output may give several rows per group: quantiles,
+top-n values, distinct values. Length-1 outputs are repeated; the result is ungrouped.
+
+```python
+df >> group_by(*cols) >> reframe(**outputs)
+```
+
+**Examples:**
+```python
+# Three quantiles per department, labelled
+employees >> group_by('dept') >> reframe(q=[0.25, 0.5, 0.75], salary='quantile(salary, [0.25, 0.5, 0.75])')
+
+# The three best days of each store
+sales >> group_by('store') >> reframe(top='revenue.nlargest(3)')
+```
+
 ---
 
 ## Charts
@@ -557,10 +601,12 @@ orders >> unnest('items', keep_empty=True)               # keep orders without i
 End a pipeline with a matplotlib chart; returns the Axes. Needs `pip install "pipeframe[plot]"`.
 
 ```python
-df >> plot(x=None, y=None, kind='line', color=None, title=None, ax=None, **kwargs)
+df >> plot(x=None, y=None, kind='line', color=None, facet=None, ncols=None, title=None, ax=None, **kwargs)
 ```
 
 `kind` is `'line'`, `'scatter'`, `'bar'`, `'barh'`, `'area'`, `'hist'` or `'box'`.
+`facet=` draws small multiples, one panel per value, with shared axes, one legend
+and the same colour for a series in every panel; it returns an array of Axes.
 
 **Examples:**
 ```python
@@ -575,6 +621,39 @@ sales >> group_by('store') >> summarize(total='sum(revenue)') >> plot('store', '
 
 # Distributions
 employees >> plot(y='salary', kind='box', color='dept')
+
+# Small multiples: one panel per month, two per row
+sales >> plot('date', 'revenue', color='store', facet='month', ncols=2)
+```
+
+---
+
+## Lazy Pipelines
+
+### lazy() / collect()
+
+Record the verbs, then run an optimised plan with the same result: row-wise filters
+move before joins, sorts and groupings, and joins only carry the columns used later
+(when the pipeline ends with `select`, `summarize`, `count` or `pull`).
+
+```python
+plan = lazy(df) >> verb >> ...
+plan.explain()          # the plan, and why each step moved
+plan >> collect()       # or plan.collect()
+```
+
+**Examples:**
+```python
+plan = (lazy(orders)
+    >> left_join(customers, by='customer_id')
+    >> filter('order_amount > 100', "customer_city == 'Leeds'")
+    >> group_by('customer_status')
+    >> summarize(total='sum(order_amount)'))
+print(plan.explain())   # order_amount > 100 runs before the join
+result = plan >> collect()
+
+# collect() does nothing on data that is not lazy
+orders >> filter('order_amount > 100') >> collect()
 ```
 
 ---

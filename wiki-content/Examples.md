@@ -11,6 +11,7 @@ Real-world examples of using PipeFrame for data analysis.
 - [Gaps, Charts and Per-Group Models](#gaps-charts-and-per-group-models)
 - [Ranking Within Groups](#ranking-within-groups)
 - [Data Joining](#data-joining)
+- [Lazy Pipelines](#lazy-pipelines)
 
 ---
 
@@ -200,6 +201,19 @@ ax = weekly >> group_by('store') >> plot('week', 'revenue', title='Weekly revenu
 ax.figure.savefig('weekly.png')
 ```
 
+The same weeks as small multiples, one panel per month, and the spread of each
+store's weekly revenue as quantiles:
+
+```python
+weekly = weekly >> define(month='week.dt.month')
+panels = weekly >> plot('week', 'revenue', color='store', facet='month', ncols=2)
+
+spread = (weekly
+    >> group_by('store')
+    >> reframe(q=[0.1, 0.5, 0.9], revenue='quantile(revenue, [0.1, 0.5, 0.9])')
+)
+```
+
 A trend per store: `nest()` gives one row per store with its rows in a
 DataFrame, and a function fits each one:
 
@@ -288,6 +302,32 @@ orphans = orders >> anti_join(customers, by='customer_id')
 
 # Stack monthly extracts, remembering where each row came from
 all_orders = january >> bind_rows(february, march, id='month')
+```
+
+---
+
+## Lazy Pipelines
+
+The same join and aggregation, planned before it runs. The age filter only needs
+the customers table, so it filters that table before the inner join, and the join
+only carries the columns the summary reads:
+
+```python
+plan = (lazy(orders)
+    >> inner_join(customers, by='customer_id')
+    >> filter('customer_age > 25', 'order_amount > 20')
+    >> group_by('customer_city')
+    >> summarize(total_orders='n()', total_revenue='sum(order_amount)')
+)
+print(plan.explain())
+# lazy plan for data of ...: 4 steps
+#   1. filter('order_amount > 20')
+#        - moved before inner_join(...): it only reads columns of the left table
+#   2. inner_join(<table 39x5>, by='customer_id')
+#        - filters the right table first: 'customer_age > 25'
+#        - joins only the columns used later (and the keys): customer_city, order_amount
+#   ...
+result = plan >> collect()
 ```
 
 ---
