@@ -63,6 +63,19 @@ def test_read_csv_does_not_forward_deprecated_arguments():
     assert out.to_dict("records") == [{"a": 1, "b": 2}]
 
 
+def test_read_parquet_round_trip(tmp_path):
+    pytest.importorskip("pyarrow")
+    from pipeframe import read_parquet
+
+    path = tmp_path / "data.parquet"
+    DataFrame({"a": [1, 2], "b": ["x", None]}).to_parquet(path)
+    out = read_parquet(path)  # pandas 3 rejected the old use_nullable_dtypes argument
+    assert out["a"].to_list() == [1, 2]
+    assert read_parquet(path, columns=["b"]).columns.tolist() == ["b"]
+    nullable = read_parquet(path, use_nullable_dtypes=True)
+    assert str(nullable["a"].dtype) == "Int64"
+
+
 def test_separate_convert_and_merge():
     df = DataFrame({"s": ["1-2", "3-4-5", "6"]})
     with warnings.catch_warnings():

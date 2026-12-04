@@ -362,7 +362,7 @@ def read_parquet(
     columns : list, optional
         Columns to read
     use_nullable_dtypes : bool, default False
-        Use nullable dtypes
+        Use nullable dtypes (``dtype_backend="numpy_nullable"`` in pandas terms)
     **kwargs
         Additional arguments passed to pandas.read_parquet
 
@@ -383,9 +383,11 @@ def read_parquet(
     >>> df = read_parquet("data.parquet", engine="pyarrow")
     """
     try:
-        result = pd.read_parquet(
-            path, engine=engine, columns=columns, use_nullable_dtypes=use_nullable_dtypes, **kwargs
-        )
+        if use_nullable_dtypes:  # the pandas 1.x argument, removed in pandas 3
+            kwargs.setdefault("dtype_backend", "numpy_nullable")
+        if engine != "auto":  # pandas 3.1 deprecates engine="auto"; leaving it out is the same
+            kwargs["engine"] = engine
+        result = pd.read_parquet(path, columns=columns, **kwargs)
         return DataFrame(result)
     except ImportError as e:
         raise PipeFrameIOError(
