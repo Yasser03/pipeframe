@@ -118,6 +118,30 @@ def test_filtering_joins_keep_x_rows_without_duplicates(orders, customers):
     assert list(never_ordered.index) == [2]  # original index kept, like filter()
 
 
+def test_inner_join_keeps_left_then_right_order():
+    rng = np.random.default_rng(7)
+    x = pd.DataFrame(
+        {"id": np.arange(60), "key": rng.integers(0, 5, 60), "v": rng.uniform(0, 1, 60)}
+    )
+    y = DataFrame({"key": [0, 1, 2, 3, 3], "label": list("ppqqr")})
+    out = DataFrame(x[x["v"] > 0.3]) >> inner_join(y, by="key")  # filtered: gaps in the index
+    expected = [
+        (row.id, label)
+        for row in x[x["v"] > 0.3].itertuples()
+        for key, label in zip([0, 1, 2, 3, 3], "ppqqr", strict=True)
+        if key == row.key
+    ]
+    assert list(zip(out["id"].to_list(), out["label"].to_list(), strict=True)) == expected
+    assert list(out.index) == list(range(len(out)))
+
+
+def test_join_on_empty_table_keeps_column_order():
+    x = DataFrame({"a": pd.Series([], dtype="int64"), "k": pd.Series([], dtype="int64"), "b": []})
+    y = DataFrame({"k": [1], "c": [2]})
+    for join in (inner_join, left_join):
+        assert list((x >> join(y, by="k")).columns) == ["a", "k", "b", "c"]
+
+
 def test_cross_join():
     sizes = DataFrame({"size": ["S", "M"]})
     colours = DataFrame({"colour": ["red", "blue", "green"]})

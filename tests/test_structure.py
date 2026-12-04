@@ -1,4 +1,4 @@
-"""complete(), full_seq(), nest() and unnest()."""
+"""complete(), expand(), crossing(), full_seq(), reframe(), nest() and unnest()."""
 
 import numpy as np
 import pandas as pd
@@ -7,11 +7,15 @@ import pytest
 from pipeframe import (
     DataFrame,
     GroupBy,
+    anti_join,
     complete,
+    crossing,
     define,
+    expand,
     full_seq,
     group_by,
     nest,
+    reframe,
     starts_with,
     summarize,
     unnest,
@@ -136,6 +140,111 @@ def test_complete_errors_and_repr(sales):
 
 
 # ---------------------------------------------------------------------------
+# expand / crossing
+# ---------------------------------------------------------------------------
+
+
+def test_expand_gives_only_the_grid(sales):
+    out = sales >> expand("store", "week")
+    assert list(out.columns) == ["store", "week"]
+    assert len(out) == 9
+    assert col(out, "store") == ["a"] * 3 + ["b"] * 3 + ["c"] * 3
+    missing = out >> anti_join(sales, by=["store", "week"])
+    assert len(missing) == 5  # store-weeks without a sale
+
+
+def test_expand_nesting_and_values(sales):
+    pairs = sales >> expand(("store", "note"))
+    assert len(pairs) == 4  # only the pairs that exist
+    assert pd.isna(col(pairs, "note")[1])  # missing values sort last within store a
+    sized = sales >> expand("store", size=["S", "M"])
+    assert list(zip(col(sized, "store"), col(sized, "size"), strict=True))[:2] == [
+        ("a", "S"),
+        ("a", "M"),
+    ]  # a new column, with the values in the order given
+    with pytest.raises(PipeFrameColumnError):
+        sales >> expand(day=full_seq(1))  # full_seq() needs an existing column
+
+
+def test_expand_per_group(sales):
+    out = sales >> group_by("store") >> expand(week=full_seq("week"))
+    assert isinstance(out, GroupBy)
+    frame = out.ungroup()
+    assert list(frame.columns) == ["store", "week"]
+    assert col(frame, "store") == ["a", "a", "a", "b", "c"]  # each store's own weeks
+
+
+def test_crossing():
+    out = crossing(store=["b", "a", "a"], size=["S", "M"])
+    assert col(out, "store") == ["a", "a", "b", "b"]  # deduplicated and sorted
+    assert col(out, "size") == ["M", "S", "M", "S"]
+    table = DataFrame({"x": [2, 1, 2], "y": ["q", "p", "q"]})
+    rows = crossing(table, z=range(2))
+    assert list(rows.columns) == ["x", "y", "z"]
+    assert col(rows, "x") == [1, 1, 2, 2]  # the table's distinct rows, each with every z
+    assert col(crossing(table.to_pandas()), "y") == ["p", "q"]  # pandas tables work too
+    weeks = crossing(week=pd.date_range("2024-01-01", periods=3, freq="7D"))
+    assert pd.api.types.is_datetime64_any_dtype(weeks["week"])
+
+
+def test_expand_and_crossing_errors(sales):
+    with pytest.raises(PipeFrameValueError, match="at least one column"):
+        expand()
+    with pytest.raises(PipeFrameColumnError):
+        sales >> expand("nope")
+    with pytest.raises(PipeFrameValueError, match="at least one"):
+        crossing()
+    with pytest.raises(PipeFrameTypeError, match="positionally"):
+        crossing([1, 2])
+    with pytest.raises(PipeFrameValueError, match="more than once"):
+        crossing(DataFrame({"x": [1]}), x=[2])
+    assert repr(expand("store", size=["S"])) == "expand('store', size=['S'])"
+
+
+# ---------------------------------------------------------------------------
+# reframe
+# ---------------------------------------------------------------------------
+
+
+def test_reframe_several_rows_per_group(sales):
+    out = (
+        sales >> group_by("store") >> reframe(q=[0.5, 1.0], revenue="quantile(revenue, [0.5, 1.0])")
+    )
+    assert isinstance(out, DataFrame)  # ungrouped
+    assert list(out.columns) == ["store", "q", "revenue"]
+    assert col(out, "store") == ["a", "a", "b", "b", "c", "c"]
+    assert col(out, "q") == [0.5, 1.0] * 3
+    assert col(out, "revenue") == [15.0, 20.0, 30.0, 30.0, 40.0, 40.0]
+    assert list(out.index) == list(range(6))
+
+
+def test_reframe_recycles_length_one_and_takes_callables(sales):
+    out = sales >> reframe(store="store.unique()", n="n()")
+    assert col(out, "store") == ["a", "b", "c"]
+    assert col(out, "n") == [4, 4, 4]
+    top = sales >> reframe(top=lambda d: d["revenue"].nlargest(2))
+    assert col(top, "top") == [40, 30]
+    limit = 15
+    big = sales >> group_by("store") >> reframe(big="revenue[revenue > @limit]")
+    assert col(big, "store") == ["a", "b", "c"]  # a group with no rows left adds none
+
+
+def test_reframe_empty_and_errors(sales):
+    empty = DataFrame(sales.to_pandas().iloc[0:0]) >> group_by("store") >> reframe(m="max(revenue)")
+    assert list(empty.columns) == ["store", "m"]
+    assert len(empty) == 0
+    with pytest.raises(PipeFrameValueError, match=r"same length or length 1 \(group store='a'\)"):
+        sales >> group_by("store") >> reframe(a="revenue.nlargest(2)", b=[1, 2, 3])
+    with pytest.raises(PipeFrameValueError, match="grouping columns"):
+        sales >> group_by("store") >> reframe(store="n()")
+    with pytest.raises(PipeFrameTypeError, match="returned a table"):
+        sales >> reframe(t=lambda d: d)
+    with pytest.raises(PipeFrameValueError, match="at least one"):
+        reframe()
+    assert repr(reframe(n="n()")) == "reframe(n='n()')"
+
+
+# ---------------------------------------------------------------------------
 # full_seq
 # ---------------------------------------------------------------------------
 
@@ -246,6 +355,15 @@ def test_unnest_keeps_column_position_and_empty_rows():
     kept = tables >> unnest("parts", keep_empty=True)
     assert col(kept, "id") == [1, 1, 2, 3]
     assert pd.isna(col(kept, "x")[2])
+
+
+def test_unnest_pandas_tables():
+    cells = DataFrame(
+        {"id": [1, 2], "parts": [pd.DataFrame({"x": [1, 2]}), pd.DataFrame({"x": [3]})]}
+    )
+    out = cells >> unnest("parts")
+    assert col(out, "id") == [1, 1, 2]
+    assert col(out, "x") == [1, 2, 3]
 
 
 def test_unnest_lists():

@@ -8,7 +8,7 @@ matplotlib = pytest.importorskip("matplotlib")
 matplotlib.use("Agg")
 plt = pytest.importorskip("matplotlib.pyplot")
 
-from pipeframe import DataFrame, group_by, plot, summarize  # noqa: E402
+from pipeframe import DataFrame, define, group_by, plot, summarize  # noqa: E402
 from pipeframe.exceptions import PipeFrameColumnError, PipeFrameValueError  # noqa: E402
 
 
@@ -115,7 +115,73 @@ def test_too_many_series_warns():
         data >> plot("t", "v", color="g")
 
 
+@pytest.fixture
+def regional(sales) -> DataFrame:
+    return sales >> define(
+        region=lambda d: d["store"].map({"a": "north", "b": "north", "c": "south"})
+    )
+
+
+def test_facets_share_axes_colours_and_legend(regional):
+    axes = regional >> plot("date", "revenue", color="store", facet="region")
+    assert isinstance(axes, np.ndarray)
+    assert [panel.get_title() for panel in axes] == ["north", "south"]
+    cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    north, south = (panel.get_lines() for panel in axes)
+    assert [line.get_label() for line in north] == ["a", "b"]
+    same = matplotlib.colors.same_color
+    assert same(north[0].get_color(), cycle[0])
+    assert same(south[0].get_color(), cycle[2])  # store c keeps its colour, not panel order
+    figure = axes[0].figure
+    legend = figure.legends[0]
+    assert [text.get_text() for text in legend.get_texts()] == ["a", "b", "c"]
+    assert legend.get_title().get_text() == "store"
+    assert axes[0].get_legend() is None
+    assert axes[0].get_shared_y_axes().joined(axes[0], axes[1])
+
+
+def test_facets_share_bins_and_categories(regional):
+    hist = regional >> plot(y="revenue", kind="hist", facet="region", bins=4)
+    lefts = [[patch.get_x() for patch in panel.patches] for panel in hist]
+    assert lefts[0] == pytest.approx(lefts[1])  # same bin edges in every panel
+    bars = regional >> plot("store", "revenue", kind="bar", facet="region")
+    labels = [[tick.get_text() for tick in panel.get_xticklabels()] for panel in bars]
+    assert labels == [["a", "b", "c"], ["a", "b", "c"]]  # categories in the same place
+
+
+def test_facet_grid_layout(regional):
+    four = (
+        regional >> define(part="date.dt.day % 4") >> plot("date", "revenue", facet="part", ncols=3)
+    )
+    assert len(four) == 4
+    assert len(four[0].figure.axes) == 4  # the unused fifth and sixth panels are removed
+    assert four[0].get_title() == "part = 0"  # numbers are named; text values stand alone
+    stacked = regional >> plot("date", "revenue", facet="region", ncols=1, title="Revenue")
+    assert stacked[0].get_position().y0 > stacked[1].get_position().y0
+    assert "Revenue" in [text.get_text() for text in stacked[0].figure.texts]
+
+
+def test_own_colour_keyword_is_respected(sales):
+    ax = sales >> plot("date", "revenue", kind="scatter", color="store", c="black")
+    assert all(
+        matplotlib.colors.same_color(group.get_facecolor()[0], "black") for group in ax.collections
+    )
+
+
 def test_errors_and_repr(sales):
+    _, ax = plt.subplots()
+    with pytest.raises(PipeFrameValueError, match="ax= cannot be used"):
+        plot("date", "revenue", facet="store", ax=ax)
+    with pytest.raises(PipeFrameValueError, match="only applies with facet"):
+        plot("date", "revenue", ncols=2)
+    for bad in (0, True, 1.5):
+        with pytest.raises(PipeFrameValueError, match="whole number"):
+            plot("date", "revenue", facet="store", ncols=bad)
+    with pytest.raises(PipeFrameColumnError):
+        sales >> plot("date", "revenue", facet="nope")
+    assert repr(plot("date", "revenue", facet="region", ncols=2)) == (
+        "plot('date', 'revenue', facet='region', ncols=2)"
+    )
     with pytest.raises(PipeFrameValueError, match="must be one of"):
         plot("date", "revenue", kind="pie")
     with pytest.raises(PipeFrameColumnError):
