@@ -45,7 +45,7 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 📝 **String Expressions** - Write conditions as readable strings: `'age > 30 & salary > 50000'`
 - ♻️ **Reusable Pipelines** - `filter(...) >> define(...)` is a value you can name, reuse and inspect
 - 🤝 **Joins** - `left_join`, `inner_join`, `full_join`, `semi_join`, `anti_join`, `cross_join`, `bind_rows`
-- 📅 **Inequality & Rolling Joins** - `join_by('between(date, start, end)')`, as-of matches with `closest(time >= quoted_at)`, overlapping ranges
+- 📅 **Inequality & Rolling Joins** - `join_by('between(date, start, end)')`, as-of matches with `closest(time >= quoted_at, max_gap='5min')`, overlapping ranges
 - 🏷️ **Per-verb Grouping** - `summarize(..., by='store')`: grouped for one step, no `group_by()` / `ungroup()`
 - 🪟 **Window Functions** - `lag`, `cumsum`, `min_rank`, `rolling_mean`, ... per group in `define` and `filter`
 - 🧮 **Many Columns at Once** - `across(of_type('number'), 'mean(_)')`, `if_any(...)`, `if_all(...)`
@@ -53,6 +53,7 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 🧩 **Complete & Nest** - `complete()` adds the missing combinations (weeks without sales); `expand()` / `crossing()` build grids; `nest()` / `unnest()` for per-group models and list columns
 - 📐 **Multi-row Summaries** - `reframe()` returns several rows per group: quantiles, top-n, distinct values
 - 💤 **Lazy Pipelines** - `lazy(df)`, `scan_csv()` or `scan_parquet()` `>> ... >> collect()` reads only the columns a plan uses, moves filters early and runs `arrange() >> head()` as a top-n; `.explain()` shows the plan
+- 🗂️ **Many Files, Larger than Memory** - `scan_csv('sales/*.csv')`, partitioned folders that open only the partitions a filter needs, and `collect(streaming=True)` to process files chunk by chunk
 - 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')` ends a pipeline with a matplotlib chart, one series per group, with `facet=` small multiples
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
@@ -191,6 +192,9 @@ trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
 # 1    BBB 2024-01-01 14:12:00   55 2024-01-01 13:59:00   93.17
 # ...
 
+# ...only when that quote is at most 5 minutes old
+trades >> left_join(quotes, by=join_by('ticker', "closest(time >= quoted_at, max_gap='5min')"))
+
 # sales made while their store ran a promotion
 sales >> semi_join(promotions, by=join_by('store', 'between(date, promo_start, promo_end)'))
 
@@ -202,7 +206,8 @@ Each condition compares a column of `x` (on the left) with a column of `y`: `'ti
 (equal values), `'date >= start'` (also `>`, `<=`, `<`), `'between(date, start, end)'`,
 `'within(start, end, y_start, y_end)'` and `'overlaps(start, end, y_start, y_end)'`.
 `bounds='[)'` (or `'(]'`, `'()'`) leaves ends out. `closest(...)` keeps only the nearest
-match for each row (all of them on ties). `x.` and `y.` prefixes name the table
+match for each row (all of them on ties); `max_gap=` drops it when it is further away
+than that (`'5min'`, `'2D'` for dates and times, a number for numeric columns). `x.` and `y.` prefixes name the table
 explicitly (`'y.start <= x.date'`) and backticks quote unusual names.
 
 All joins accept `join_by()`. Matches are found by sorted search, so no cross product is
@@ -418,6 +423,9 @@ plan that gives the same result:
   `define`s and `select`s in front of it. It does not pass a join if it reads columns of
   the right table, or a `define` that makes a column it reads or looks across rows. A
   filter on the right table of an inner join filters that table before the join;
+- a filter that only reads the grouping columns also moves before the grouped steps it
+  follows - `group_by() >> summarize()`, `summarize(by=)`, `count()`, `reframe()`,
+  grouped `define`, `filter`, `head` and `slice_*` - so fewer rows are grouped;
 - `arrange('col') >> head(n)` runs as a top-n: only the rows that can be among the first
   `n` are sorted (same rows, same order, ties included);
 - when the pipeline ends with `select`, `summarize`, `count` or `pull`, the columns no
@@ -439,10 +447,11 @@ print(plan.explain())
 ```
 
 Filters that look across rows (`mean()`, `lag()`, ranks), `head()`, steps with `by=`,
-callables and your own verbs stay where they are, and nothing moves across them. One
-visible difference: a filter moved before a `left_join` can leave the joined integer
-columns as integers, where the eager pipeline gives floats because of the rows that
-found no match. `collect()` on data that is not lazy does nothing, so a pipeline ending
+callables and your own verbs stay where they are, and nothing moves across them. So does
+a filter on categorical groups of a `summarize` or `reframe`, which keep a row for every
+category. One visible difference: a filter moved before a `left_join` (or before a
+grouped `define` when it removes rows whose group is missing) can leave integer columns
+as integers, where the eager pipeline gives floats or nullable integers. `collect()` on data that is not lazy does nothing, so a pipeline ending
 with it works both ways.
 
 ### Reading only what a plan uses: `scan_csv()` / `scan_parquet()`
@@ -476,6 +485,67 @@ also go to pyarrow, which skips the row groups they rule out. They run again on 
 read, so missing values behave as in pandas. Rows read through such filters are numbered
 `0..n-1`. Options go to `read_csv()` / `read_parquet()`; your own `usecols=` /
 `index_col=` (CSV) or `columns=` (Parquet) turn the column selection off.
+
+#### Many files and partitioned folders
+
+```python
+# every CSV file matching a pattern, stacked; id= adds the file each row came from
+scan_csv('sales/*.csv', id='file') >> count('file') >> collect()
+#                 file   n
+# 0  sales/2024-01.csv  31
+# 1  sales/2024-02.csv  29
+
+# a folder partitioned as events/country=UK/part-0.parquet
+plan = (scan_parquet('events/')
+    >> filter("country == 'UK'", 'amount > 100')
+    >> summarize(total='sum(amount)', sessions='n()', by='device'))
+print(plan.explain())
+# lazy plan for scan_parquet('events/'): 3 steps
+#   reads 1 of 3 files (by their partition values: "country == 'UK'")
+#   reads 3 of 6 columns: device, amount, country
+#   filters while reading: 'amount > 100'
+#   ...
+```
+
+`path` can be a pattern (`'sales/*.csv'`, `'logs/**/*.csv'`), a folder (every file of the
+kind in it and its subfolders, leaving out names starting with `_` or `.`) or a list of
+paths. The files are read in order (sorted for a pattern or folder) and stacked as
+`bind_rows()` would: rows are numbered `0..n-1` and a column missing from a file is
+missing in its rows. `key=value` folder names become columns, holding numbers when every
+value is one (`hive_partitioning=False` turns this off). A filter on them at the start of
+the plan leaves out the files it rules out without opening them. Unlike `read_parquet()`
+on such a folder, partition columns hold plain values, not categories. CSV files get
+their types file by file, so a column with no values in the files read comes out as
+decimals.
+
+#### Files larger than memory: `collect(streaming=True)`
+
+```python
+plan = (scan_parquet('events/')
+    >> filter('amount > 100')
+    >> count('country', 'device', sort=True))
+print(plan.explain(streaming=True))
+# lazy plan for scan_parquet('events/'): 2 steps
+#   reads 3 files
+#   reads 3 of 6 columns: device, amount, country
+#   filters while reading: 'amount > 100'
+#   streams chunks of up to 100,000 rows
+#   step 1 runs on each chunk
+#   step 2 adds up the results of each chunk (only those are kept)
+#   ...
+plan >> collect(streaming=True)              # chunk_size=100_000 rows by default
+```
+
+With `streaming=True` a scan reads its files in chunks. The first steps that work row by
+row - filters, `define`s of row-wise expressions, `select`s of names, and left, inner,
+semi and anti joins - run on each chunk, and only what they keep is held. When the next
+step is a `count()` or a `summarize` of `n()`, `count()`, `count(x)`, `sum`, `mean`,
+`min`, `max`, `first`, `last`, `any` or `all` of a column (with `group_by()`, `by=` or on
+the whole table), each chunk is summarised and the partial results are combined, so
+only one row per group is held. The rest of the plan runs on what was kept. The result
+is the same as `collect()`, except that sums and means of decimals may differ in the
+last digits and CSV columns get their types chunk by chunk (pass `dtype=` to fix them).
+`read_csv(path, chunksize=n)` gives the chunks of a CSV file directly.
 
 ### pandas-style expressions
 
@@ -929,14 +999,18 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ More lazy rewrites: filters past `define` and `select`, `arrange() >> head()` as a top-n
 - ✅ Inequality and rolling joins: `join_by('date >= start')`, nearest-date (as-of) joins
 - ✅ Per-verb grouping: `summarize(..., by='store')`, `define(..., by=...)`
+- ✅ Multi-file scans: `scan_csv('sales/*.csv')` and partitioned folders, opening only the partitions a filter needs
+- ✅ Streaming `collect(streaming=True)` for files larger than memory, with per-chunk summaries
+- ✅ Rolling joins with a maximum gap: `closest(time >= quoted_at, max_gap='5min')`
+- ✅ Filters on grouping columns moved before grouped steps; column pruning for `join_by()` joins
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] Multi-file scans: `scan_csv('sales/*.csv')` and partitioned Parquet folders, reading only the partitions a filter needs
-- [ ] Filters on grouping columns moved before `summarize()` / `count()`, and column pruning for `join_by()` joins
-- [ ] Rolling joins with a maximum gap: `closest(time >= quoted_at)` within `'5min'`
-- [ ] Streaming `collect()` for row-wise plans over files larger than memory
+- [ ] `sink_parquet()` / `sink_csv()`: stream a plan's result to files without holding it in memory
+- [ ] Streaming top-n (`arrange() >> head(n)` keeps n rows per chunk) and more combinable aggregates (`sd`, `var`)
+- [ ] Reading the files of a multi-file scan in parallel
+- [ ] Scans as the right table of a join: `left_join(scan_parquet('customers/'), by='id')`
 
 ### Future (v1.0.0)
 - [ ] Alternative backends running lazy plans (Polars, DuckDB)

@@ -439,12 +439,15 @@ join_by('between(date, start, end)')        # start <= date <= end
 join_by('within(start, end, y_start, y_end)')   # x's range inside y's
 join_by('overlaps(start, end, y_start, y_end)') # the ranges overlap
 join_by('ticker', 'closest(time >= quoted_at)') # only the nearest match (ties kept)
+join_by('ticker', "closest(time >= quoted_at, max_gap='5min')")  # ...if at most 5 minutes away
 ```
 
 `bounds='[)'` (or `'(]'`, `'()'`) leaves the ends of `between`, `within` and `overlaps`
 out. `x.` / `y.` prefixes name the table (`'y.start <= x.date'`) and backticks quote
-unusual names. Missing values never match, matches are found by sorted search (no
-cross product), and columns compared with an inequality are kept from both tables.
+unusual names. `max_gap=` drops the nearest match when it is further away (a time span
+such as `'5min'` for dates and times, a number for numbers). Missing values never
+match, matches are found by sorted search (no cross product), and columns compared
+with an inequality are kept from both tables.
 
 ```python
 events >> inner_join(periods, by=join_by('between(date, start, end)'))
@@ -664,7 +667,8 @@ sales >> plot('date', 'revenue', color='store', facet='month', ncols=2)
 ### lazy() / collect()
 
 Record the verbs, then run an optimised plan with the same result: row-wise filters
-move before joins, sorts, groupings, row-wise `define`s and `select`s;
+move before joins, sorts, groupings, row-wise `define`s and `select`s, and filters on
+grouping columns move before the grouped steps (`summarize`, `count`, ...);
 `arrange('col') >> head(n)` runs as a top-n that sorts only the rows that can be among
 the first `n`; and joins only carry the columns used later (when the pipeline ends
 with `select`, `summarize`, `count` or `pull`).
@@ -691,10 +695,16 @@ orders >> filter('order_amount > 100') >> collect()
 
 ### scan_csv() / scan_parquet()
 
-Start a lazy plan from a file and read only what the plan uses: the columns it reads
+Start a lazy plan from files and read only what the plan uses: the columns it reads
 (when it ends with `select`, `summarize`, `count` or `pull`) and, for Parquet, the row
 groups that simple filters at its start (`"country == 'UK'"`, `'amount > @low'`) do
 not rule out. Options go to `read_csv()` / `read_parquet()`.
+
+`path` can also be a pattern (`'sales/*.csv'`), a folder or a list of paths: the files
+are stacked as `bind_rows()` would, and `id='file'` adds the file of each row.
+`key=value` folder names (`events/country=UK/part-0.parquet`) become columns, and
+filters on them leave out the files they rule out (`hive_partitioning=False` turns
+this off).
 
 ```python
 plan = (scan_parquet('events.parquet')
@@ -704,6 +714,22 @@ print(plan.explain())   # reads 3 of 6 columns; filters while reading
 result = plan >> collect()
 
 scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
+scan_csv('sales/*.csv', id='file') >> count('file') >> collect()
+scan_parquet('events/') >> filter("country == 'UK'") >> collect()   # opens country=UK only
+```
+
+### collect(streaming=True)
+
+Read a scan in chunks, for files larger than memory. Filters, row-wise `define`s,
+`select`s and left, inner, semi and anti joins at the start of the plan run on each
+chunk; a `count()` or a `summarize` of `n()`, `sum`, `mean`, `min`, `max`, `first`,
+`last`, `any` or `all` right after them is computed per chunk and combined. The
+result is the same as `collect()` (sums of decimals may differ in the last digits).
+
+```python
+plan = scan_parquet('events/') >> filter('amount > 100') >> count('country', 'device')
+print(plan.explain(streaming=True))   # which steps run on each chunk
+plan >> collect(streaming=True, chunk_size=100_000)
 ```
 
 ---

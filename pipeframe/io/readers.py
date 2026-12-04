@@ -48,6 +48,9 @@ def read_csv(
     """
     Read CSV file into DataFrame.
 
+    With ``chunksize=n`` it returns an iterator of DataFrames of up to ``n``
+    rows each instead, for files too large to read at once.
+
     Parameters
     ----------
     filepath_or_buffer : str, path object, or file-like object
@@ -84,7 +87,7 @@ def read_csv(
     Returns
     -------
     DataFrame
-        Data read from CSV file
+        Data read from CSV file (an iterator of DataFrames with ``chunksize=``)
 
     Raises
     ------
@@ -96,6 +99,8 @@ def read_csv(
     >>> df = read_csv("data.csv")
     >>> df = read_csv("data.csv", sep=";", encoding="utf-8")
     >>> df = read_csv("data.csv", usecols=["name", "age"], nrows=1000)
+    >>> for chunk in read_csv("big.csv", chunksize=100_000):
+    ...     print(len(chunk))
     """
     try:
         result = pd.read_csv(
@@ -117,9 +122,21 @@ def read_csv(
             **({"date_parser": date_parser} if date_parser is not None else {}),
             **kwargs,
         )
+        if kwargs.get("chunksize") is not None:
+            return _csv_chunks(result)  # type: ignore[return-value]
         return DataFrame(result)
     except Exception as e:
         raise PipeFrameIOError(f"Failed to read CSV file: {e!s}") from e
+
+
+def _csv_chunks(reader: Any) -> Iterator[DataFrame]:
+    """The chunks of a pandas CSV reader, as DataFrames."""
+    with reader:
+        try:
+            for chunk in reader:
+                yield DataFrame(chunk)
+        except Exception as e:
+            raise PipeFrameIOError(f"Failed to read CSV file: {e!s}") from e
 
 
 def read_tsv(filepath_or_buffer: Any, **kwargs: Any) -> DataFrame:

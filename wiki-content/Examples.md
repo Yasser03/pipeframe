@@ -305,6 +305,8 @@ all_orders = january >> bind_rows(february, march, id='month')
 
 # Each trade with the latest quote at or before it (an as-of join)
 priced = trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
+# ...but only quotes at most 5 minutes old
+fresh = trades >> left_join(quotes, by=join_by('ticker', "closest(time >= quoted_at, max_gap='5min')"))
 
 # Each event with the period it falls in, and sales made during a promotion
 labelled = events >> inner_join(periods, by=join_by('between(date, start, end)'))
@@ -374,6 +376,25 @@ print(uk_spend.explain())
 uk_spend >> collect()
 
 scan_csv('sales.csv') >> count('store') >> collect()   # parses only the store column
+```
+
+A scan can read many files - a pattern, a folder or a list - and a partitioned folder
+opens only the partitions a filter needs. With `collect(streaming=True)` the files are
+read in chunks, so they can be larger than memory:
+
+```python
+# one CSV file per month, stacked, with the file of each row
+monthly = scan_csv('sales/*.csv', id='file') >> count('file') >> collect()
+
+# events/country=UK/part-0.parquet, ...: only the UK files are opened
+uk = scan_parquet('events/') >> filter("country == 'UK'") >> count('device') >> collect()
+
+# filter and count chunk by chunk: only the counts are kept in memory
+busy = (scan_parquet('events/')
+    >> filter('amount > 100')
+    >> count('country', 'device', sort=True)
+    >> collect(streaming=True)
+)
 ```
 
 ---

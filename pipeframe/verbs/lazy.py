@@ -12,31 +12,42 @@ Lazy pipelines: collect the steps first, then run an optimised plan.
 
 :func:`lazy` records the verbs piped into it instead of running them.
 :func:`collect` (or ``.collect()``) plans and runs them; ``.explain()``
-shows the plan. Two rewrites are made, both keeping the result the same:
+shows the plan. The rewrites keep the result the same:
 
 * **Filters move earlier.** A condition that only looks at each row on its
   own (no ``mean()``, ``lag()``, ``rank``...) runs before the ``arrange``,
-  ``group_by``, other filters and joins in front of it, as long as it only
-  uses columns of the left table (or, for an inner join, of the right table,
-  which is then filtered before the join). Fewer rows reach the join.
+  ``group_by``, other filters, row-wise ``define`` and ``select`` steps and
+  joins in front of it, as long as it only uses columns of the left table
+  (or, for an inner join, of the right table, which is then filtered before
+  the join). One that only reads the grouping columns also moves before
+  grouped steps (``summarize``, ``count``, ``reframe``, grouped ``define``...).
+* **``arrange() >> head(n)`` runs as a top-n**, sorting only the rows that
+  can be among the first ``n``.
 * **Unused columns are dropped before joins.** When the pipeline ends with a
   ``select``, ``summarize``, ``count`` or ``pull``, the columns that no
   later step reads are left out of both tables before they are joined.
 
-Steps it does not understand (custom verbs, callables, ``define``...) are
-run as they are and nothing moves across them. One visible difference: when
-a filter moves before a join, the rows are numbered ``0..n-1`` as the join
-numbers them, where running the steps in order leaves gaps.
+:func:`scan_csv` and :func:`scan_parquet` start a plan from files (one, a
+pattern, a partitioned folder or a list) and read only the files, columns and
+row groups it needs; ``collect(streaming=True)`` reads them chunk by chunk.
+
+Steps it does not understand (custom verbs, callables, ...) are run as they
+are and nothing moves across them. One visible difference: when a filter
+moves before a join, the rows are numbered ``0..n-1`` as the join numbers
+them, where running the steps in order leaves gaps.
 """
 
 from __future__ import annotations
 
 import ast
 import functools
+import glob
 import os
-from collections.abc import Callable, Hashable, Iterable
+import re
+from collections.abc import Callable, Hashable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote
 
 import numpy as np
 import pandas as pd
@@ -45,7 +56,7 @@ from ..core.dataframe import DataFrame
 from ..core.expressions import _VAR_PREFIX, _vectorizable, parse
 from ..core.functions import AGGREGATES, FUNCTION_NAMES, WINDOW_FUNCTIONS
 from ..core.verb import Pipeline, Verb, _add_note, _apply, _short_repr, is_data
-from ..exceptions import PipeFrameExpressionError, PipeFrameTypeError
+from ..exceptions import PipeFrameExpressionError, PipeFrameIOError, PipeFrameTypeError
 from ._common import _unwrap
 from .groupby import GroupBy
 from .join import _keys, _mutating_join
@@ -232,17 +243,22 @@ def _suffixed(names: set[str], meta: dict[str, Any], right: set[Hashable]) -> bo
     return False
 
 
-def _passes(step: _Step, other: _Step) -> str | None:
+def _passes(step: _Step, other: _Step, state: _State | None = None) -> str | None:
     """
     How the row-wise condition of ``step`` gets past ``other``, which runs before it.
 
-    ``"left"`` - it can run before ``other``; ``"right"`` - it can filter the
-    right table of an inner join; ``None`` - it has to stay after ``other``.
+    ``"left"`` - it can run before ``other``; ``"group"`` - likewise, because it
+    only reads the grouping columns of a step that works group by group;
+    ``"right"`` - it can filter the right table of an inner join; ``None`` - it
+    has to stay after ``other``. ``state`` is what is known about the data
+    reaching ``other``.
     """
     meta = other.meta
     op = meta.get("op")
     if other.condition is not None or op in _PASS_THROUGH:
         return "left"
+    if _per_group(step, meta, state or _State()):
+        return "group"
     if op == "define":
         return "left" if _passes_define(step, meta) else None
     if op == "select":
@@ -288,6 +304,162 @@ def _passes_define(step: _Step, meta: dict[str, Any]) -> bool:
     return True
 
 
+# How data is grouped before a step: the grouping columns, ``()`` for ungrouped
+# data, or ``None`` when the planner cannot tell.
+_Grouping = tuple[str, ...] | None
+_KEEP_GROUPING = ("filter", "define", "arrange", "select", "slice")
+_UNGROUPING = ("ungroup", "summarize", "count", "reframe", "rows", "top_n", "join")
+
+
+@dataclass(frozen=True)
+class _State:
+    """What the planner knows about the data reaching a step."""
+
+    grouping: _Grouping = None
+    # Columns known not to be categorical. Grouped summaries give a row for every
+    # category, used or not, so removing a category's rows first would not remove
+    # its row from the summary.
+    plain: frozenset[Hashable] = frozenset()
+
+
+def _not_categorical(frame: Any) -> frozenset[Hashable]:
+    dtypes = getattr(_unwrap(frame), "dtypes", None)
+    if dtypes is None:
+        return frozenset()
+    return frozenset(
+        col for col, dtype in dtypes.items() if not isinstance(dtype, pd.CategoricalDtype)
+    )
+
+
+def _state_of(data: Any) -> _State:
+    """What is known about the data a plan starts from."""
+    if isinstance(data, _Scan):
+        return _State((), data.plain_columns())
+    if isinstance(data, GroupBy):
+        columns = tuple(data.group_columns)
+        grouping = columns if all(isinstance(col, str) for col in columns) else None
+        return _State(grouping, _not_categorical(data._df))
+    return _State(() if is_data(data) else None, _not_categorical(data))
+
+
+def _states(plan: list[_Step], start: _State) -> list[_State]:
+    """What is known about the data reaching each step of ``plan``."""
+    found: list[_State] = []
+    current, plain = start.grouping, set(start.plain)
+    for step in plan:
+        found.append(_State(current, frozenset(plain)))
+        meta = step.meta
+        op = meta.get("op")
+        if step.condition is not None:
+            continue
+        if op in ("define", "summarize", "reframe"):
+            plain -= set(meta["kwargs"])  # new columns may be categorical
+            if meta.get("items"):
+                plain = set()
+        elif op == "join":
+            plain = _plain_after_join(meta, plain)
+        elif op not in ("filter", "arrange", "select", "slice", "group_by", "ungroup", "rows"):
+            plain = set()
+        if meta.get("by") is not None:  # by= steps take ungrouped data and return it
+            current = ()
+        elif op == "group_by":
+            columns = tuple(meta["columns"])
+            current = columns if all(isinstance(col, str) for col in columns) else None
+        elif op in _UNGROUPING:
+            current = ()
+        elif op in _KEEP_GROUPING:
+            if op == "define" and current and set(current) & set(meta["kwargs"]):
+                current = None  # a grouping column was replaced
+        else:
+            current = None
+    return found
+
+
+def _plain_after_join(meta: dict[str, Any], plain: set[Hashable]) -> set[Hashable]:
+    if meta["how"] in ("semi", "anti"):
+        return plain
+    y_plain = _not_categorical(meta["y"]._df if isinstance(meta["y"], GroupBy) else meta["y"])
+    keys = _left_keys(meta) or set()
+    by = _join_by(meta)
+    right_keys = (
+        {cond.right for cond in by.conditions} if isinstance(by, JoinBy) else _right_keys(meta)
+    )
+    if right_keys is None:
+        return set()
+    kept = {col for col in plain if col in y_plain or col not in _right_columns(meta)}
+    added = {col for col in y_plain if col not in right_keys}
+    # A key stays known if it is not categorical in either table.
+    return (kept - (keys - y_plain)) | added
+
+
+def _right_keys(meta: dict[str, Any]) -> set[Hashable] | None:
+    options = meta["kwargs"]
+    if options.get("right_on") is not None:
+        right = options["right_on"]
+        return {right} if isinstance(right, str) else set(right)
+    by = _join_by(meta)
+    if by is None:
+        return None
+    if isinstance(by, dict):
+        return set(by.values())
+    return {by} if isinstance(by, str) else set(by)
+
+
+def _per_group(step: _Step, meta: dict[str, Any], state: _State) -> bool:
+    """
+    True when ``step``'s condition only reads columns that are constant within the
+    groups of a step that works group by group, so it removes whole groups and the
+    other groups come out the same.
+    """
+    grouping = state.grouping
+    names = _columns_of(step.condition)
+    op = meta.get("op")
+    if not names or op not in (
+        "summarize",
+        "reframe",
+        "count",
+        "define",
+        "filter",
+        "slice",
+        "rows",
+    ):
+        return False
+    if op == "count":  # its output has the grouping columns and the counted ones
+        columns = meta["columns"]
+        if not all(isinstance(col, str) for col in columns):
+            return False
+        keys = set(columns) | set(grouping or ())
+        return names <= keys and meta.get("name", "n") not in names
+    by = meta.get("by")
+    if by is not None:
+        groups = set(by) if all(isinstance(col, str) for col in by) else set()
+    else:
+        groups = set(grouping or ())
+    if not groups or not names <= groups:
+        return False
+    scope = meta.get("scope", {})
+    if op == "rows":  # head()/tail() of each group
+        return True
+    if op == "filter":
+        return all(
+            isinstance(condition, str) and _position_free(condition, scope)
+            for condition in meta["conditions"]
+        )
+    if op == "slice":
+        return isinstance(meta["order_by"], str) and _position_free(meta["order_by"], scope)
+    if meta.get("items") or names & set(meta["kwargs"]):
+        return False
+    if op in ("summarize", "reframe") and not groups <= state.plain:
+        return False  # a categorical grouping column: every category gets a row
+    for spec in meta["kwargs"].values():
+        if isinstance(spec, str):
+            if not _position_free(spec, scope):
+                return False
+        elif op == "define" and not (spec is None or pd.api.types.is_scalar(spec)):
+            return False  # define's callables and arrays see the whole table
+    return True  # summarize/reframe callables receive one group at a time
+
+
 def _plain_names(args: Iterable[Any]) -> bool:
     return all(isinstance(arg, str) and ":" not in arg and not arg.startswith("-") for arg in args)
 
@@ -299,22 +471,25 @@ def _passes_select(step: _Step, meta: dict[str, Any]) -> bool:
     return names is not None and _plain_names(args) and names <= set(args)
 
 
-def _push_filters(plan: list[_Step]) -> list[_Step]:
+def _push_filters(plan: list[_Step], start: _State | None = None) -> list[_Step]:
     position = 0
     while position < len(plan):
         step = plan[position]
         if step.condition is None:
             position += 1
             continue
-        target, passed, into = position, [], None
+        inputs = _states(plan, start or _State())
+        target, into = position, None
+        per_group: set[int] = set()
         while target > 0:
-            way = _passes(step, plan[target - 1])
+            way = _passes(step, plan[target - 1], inputs[target - 1])
             if way is None:
                 break
             if way == "right":
                 into = plan[target - 1]
                 break
-            passed.append(plan[target - 1].describe())
+            if way == "group":
+                per_group.add(id(plan[target - 1]))
             target -= 1
         if into is not None:
             plan.pop(position)
@@ -325,14 +500,20 @@ def _push_filters(plan: list[_Step]) -> list[_Step]:
         # kinds are worth getting past.
         while target < position and plan[target].condition is not None:
             target += 1
-        passed = [plan[index].describe() for index in reversed(range(target, position))]
+        steps = [plan[index] for index in reversed(range(target, position))]
+        passed = [other.describe() for other in steps]
         if target < position:
             plan.pop(position)
             joins = [name for name in passed if "_join(" in name]
             defines = [name for name in passed if name.startswith("define(")]
+            grouped = any(id(other) in per_group for other in steps)
             reason = f"moved before {passed[-1]}"
-            if joins:
+            if joins and grouped:
+                reason += ": it only reads columns of the left table and the grouping columns"
+            elif joins:
                 reason += ": it only reads columns of the left table"
+            elif grouped:
+                reason += ": it only reads the grouping columns"
             elif defines:
                 reason += ": it does not read the new columns"
             step.notes.append(reason)
@@ -393,6 +574,17 @@ def _reads_of(step: _Step) -> tuple[set[str], bool] | None:
         if not _plain_names(args):
             return None
         return set(args), True
+    if op == "reframe":
+        names = set()
+        for spec in meta["kwargs"].values():
+            if isinstance(spec, str):
+                found = _columns_of(spec)
+                if found is None:
+                    return None
+                names |= found
+            elif callable(spec):
+                return None
+        return names, True
     if op == "count":
         columns = [*meta["columns"], *([meta["wt"]] if meta["wt"] is not None else [])]
         return (set(columns), True) if all(isinstance(col, str) for col in columns) else None
@@ -459,11 +651,7 @@ def _needed_after(plan: list[_Step]) -> set[str] | None:
 def _prune(plan: list[_Step]) -> list[_Step]:
     for position, step in enumerate(plan):
         meta = step.meta
-        if (
-            meta.get("op") == "join"
-            and meta["how"] in _MUTATING
-            and not isinstance(_join_by(meta), JoinBy)
-        ):
+        if meta.get("op") == "join" and meta["how"] in _MUTATING:
             step.needed = _needed_after(plan[position + 1 :])
             if step.needed is not None:
                 shown = ", ".join(sorted(step.needed)) or "none"
@@ -573,8 +761,8 @@ def _top_n(plan: list[_Step]) -> list[_Step]:
     return plan
 
 
-def _optimise(steps: Iterable[Callable[[Any], Any]]) -> list[_Step]:
-    return _prune(_top_n(_push_filters(_split(steps))))
+def _optimise(steps: Iterable[Callable[[Any], Any]], start: _State | None = None) -> list[_Step]:
+    return _prune(_top_n(_push_filters(_split(steps), start)))
 
 
 # ---------------------------------------------------------------------------
@@ -591,6 +779,8 @@ def _run_join(data: Any, step: _Step) -> Any:
     x, y = _unwrap(data), _unwrap(table)
     rest, options = meta["args"], dict(meta["kwargs"])
     by = rest[0] if rest else options.pop("by", None)
+    if isinstance(by, JoinBy):
+        return _run_join_by(x, y, by, step, meta["how"], options)
     on, left_on, right_on = (options.pop(key, None) for key in ("on", "left_on", "right_on"))
     left, right = _keys(x, y, by, on, left_on, right_on)
     same = {lk for lk, rk in zip(left, right, strict=True) if lk == rk}
@@ -620,6 +810,38 @@ def _run_join(data: Any, step: _Step) -> Any:
     for condition, scope in later:
         result = _filter_impl(result, scope, (condition,))
     return result
+
+
+def _run_join_by(
+    x: pd.DataFrame,
+    y: pd.DataFrame,
+    spec: JoinBy,
+    step: _Step,
+    how: str,
+    options: dict[str, Any],
+) -> Any:
+    """A :func:`join_by` join carrying only the condition columns and those used later."""
+    options.pop("on", None)
+    if step.needed is not None:
+        needed = step.needed
+        suffixes = options.get("suffix", ("_x", "_y"))
+        left = set(spec.left_columns)
+        right = {cond.right for cond in spec.conditions}
+        dropped = {
+            cond.right
+            for cond in spec.equal
+            if cond.left == cond.right or not options.get("keep", False)
+        }
+        both = set(x.columns) & (set(y.columns) - dropped)
+
+        def used(column: Hashable) -> bool:
+            if column in needed:
+                return True
+            return column in both and any(f"{column}{s}" in needed for s in suffixes)
+
+        x = x[[col for col in x.columns if col in left or used(col)]]
+        y = y[[col for col in y.columns if col in right or used(col)]]
+    return _mutating_join(how, x, y, spec, **options)
 
 
 def _conditions_from(plan: list[_Step], start: int) -> tuple[list[_Step], dict[str, Any]]:
@@ -678,21 +900,151 @@ _ARROW_OPERATORS = {
 _SWAPPED = {"==": "==", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 
+_GLOB = re.compile(r"[*?\[]")
+_SUFFIXES = {
+    "csv": (".csv", ".tsv", ".csv.gz", ".csv.bz2", ".csv.xz", ".csv.zst", ".csv.zip"),
+    "parquet": (".parquet", ".parq", ".pq"),
+}
+_MISSING_PARTITION = "__HIVE_DEFAULT_PARTITION__"
+_INTEGER = re.compile(r"[+-]?\d+")
+
+
+@dataclass
+class _Read:
+    """What a scan reads for one plan."""
+
+    files: list[Any]  # the sources: paths, or the one path or buffer given
+    kept: list[int]  # positions of the files read
+    columns: list[Hashable] | None  # columns to read, from the files and derived (None: all)
+    available: list[Hashable] | None  # every column (None: unknown)
+    conditions: list[_Step]  # the conditions the plan starts with
+    used: list[str] = field(default_factory=list)  # conditions handed to pyarrow
+    expression: Any = None  # their pyarrow filter (one file)
+    skipped_by: list[str] = field(default_factory=list)  # conditions that ruled files out
+    derived: pd.DataFrame | None = None  # per file: partition (and file name) columns
+    headers: list[list[Hashable]] | None = None  # the columns of each file
+    multi: bool = False
+
+
 class _Scan:
-    """A file to read when a lazy plan runs, taking only what the plan uses."""
+    """Files to read when a lazy plan runs, taking only what the plan uses."""
 
-    __slots__ = ("kind", "options", "path")
+    __slots__ = ("hive", "id", "kind", "options", "path")
 
-    def __init__(self, kind: str, path: Any, options: dict[str, Any]) -> None:
-        self.kind, self.path, self.options = kind, path, options
+    def __init__(
+        self,
+        kind: str,
+        path: Any,
+        options: dict[str, Any],
+        id: str | None = None,
+        hive: bool = True,
+    ) -> None:
+        self.kind, self.path, self.options, self.id, self.hive = kind, path, options, id, hive
+        if isinstance(path, list | tuple):
+            if not path or not all(isinstance(item, str | os.PathLike) for item in path):
+                raise PipeFrameTypeError(
+                    f"scan_{kind}() takes a path, a pattern such as 'data/*.{kind}', a folder "
+                    "or a non-empty list of paths"
+                )
+        elif id is not None and not isinstance(path, str | os.PathLike):
+            raise PipeFrameTypeError(f"scan_{kind}(id=...) needs paths, not a buffer")
 
     def describe(self) -> str:
+        if isinstance(self.path, list | tuple):
+            return f"scan_{self.kind}([{len(self.path)} files])"
         return f"scan_{self.kind}({str(self.path)!r})"
+
+    @property
+    def multi(self) -> bool:
+        """True when the scan reads several files (or adds a file column)."""
+        if isinstance(self.path, list | tuple):
+            return True
+        if not isinstance(self.path, str | os.PathLike):
+            return False
+        text = os.fspath(self.path)
+        if "://" in text:  # a URL: read as one file
+            return self.id is not None
+        pattern = bool(_GLOB.search(text)) and not os.path.isfile(text)
+        return self.id is not None or pattern or os.path.isdir(text)
+
+    # -- which files -----------------------------------------------------------
+
+    def files(self) -> list[Any]:
+        """The files to read, in order."""
+        if not self.multi:
+            return [self.path]
+        if isinstance(self.path, list | tuple):
+            found = [os.fspath(item) for item in self.path]
+        else:
+            text = os.fspath(self.path)
+            if os.path.isdir(text):
+                found = sorted(
+                    name
+                    for name in glob.glob(os.path.join(text, "**", "*"), recursive=True)
+                    if os.path.isfile(name)
+                    and name.lower().endswith(_SUFFIXES[self.kind])
+                    and not any(
+                        part.startswith((".", "_"))
+                        for part in os.path.relpath(name, text).split(os.sep)
+                    )
+                )
+            elif _GLOB.search(text):
+                found = sorted(
+                    name for name in glob.glob(text, recursive=True) if os.path.isfile(name)
+                )
+            else:
+                found = [text]
+        if not found:
+            raise PipeFrameIOError(f"{self.describe()} found no {self.kind} files")
+        return found
+
+    def _root(self) -> str | None:
+        """The folder whose ``key=value`` subfolders are partitions."""
+        if isinstance(self.path, list | tuple):
+            parents = [os.path.dirname(os.path.abspath(os.fspath(item))) for item in self.path]
+            return os.path.commonpath(parents)
+        text = os.fspath(self.path)
+        if os.path.isdir(text):
+            return text
+        parts = re.split(r"[\\/]", text)
+        fixed = []
+        for part in parts[:-1]:
+            if _GLOB.search(part):
+                break
+            fixed.append(part)
+        return os.sep.join(fixed) if fixed else "."
+
+    def _derived(self, files: list[Any]) -> pd.DataFrame | None:
+        """Per file, the values of the partition columns (and of the ``id`` column)."""
+        columns: dict[str, pd.Series] = {}
+        if self.multi and self.hive:
+            root = os.path.abspath(self._root() or ".")
+            keys: list[str] | None = None
+            rows = []
+            for name in files:
+                folder = os.path.relpath(os.path.dirname(os.path.abspath(name)), root)
+                found = {}
+                if not folder.startswith(".."):
+                    for part in folder.split(os.sep):
+                        match = re.fullmatch(r"([^=]+)=(.*)", part)
+                        if match:
+                            found[match[1]] = unquote(match[2])
+                if keys is None:
+                    keys = list(found)
+                if list(found) != keys:  # files at different depths: no partition columns
+                    keys = []
+                    break
+                rows.append(found)
+            for key in keys or []:
+                columns[key] = _partition_values([row[key] for row in rows])
+        if self.id is not None:
+            columns[self.id] = pd.Series([os.fspath(name) for name in files])
+        return pd.DataFrame(columns) if columns else None
 
     # -- what can be left out ----------------------------------------------
 
     def _prunable(self) -> bool:
-        if not isinstance(self.path, str | os.PathLike):
+        if not isinstance(self.path, str | os.PathLike | list | tuple):
             return False  # a buffer can only be read once
         if self.kind == "parquet":
             return "columns" not in self.options
@@ -703,20 +1055,13 @@ class _Scan:
             and (parse_dates is False or _plain_names(parse_dates))
         )
 
-    def columns(self) -> list[Hashable] | None:
-        """The data columns of the file (``None`` if they cannot be known up front)."""
-        if not self._prunable():
-            return None
-        try:
-            if self.kind == "csv":
-                from ..io.readers import read_csv
+    def _header(self, source: Any) -> list[Hashable]:
+        if self.kind == "csv":
+            from ..io.readers import read_csv
 
-                return list(read_csv(self.path, **{**self.options, "nrows": 0}).columns)
-            schema = self._schema()
-        except Exception:
-            return None
-        if schema is None:
-            return None
+            options = {key: value for key, value in self.options.items() if key != "parse_dates"}
+            return list(read_csv(source, **{**options, "nrows": 0}).columns)
+        schema = _parquet_schema(source)
         index = {
             name
             for name in (schema.pandas_metadata or {}).get("index_columns", [])
@@ -724,59 +1069,364 @@ class _Scan:
         }
         return [name for name in schema.names if name not in index]
 
-    def _schema(self) -> Any:
-        try:
-            import pyarrow.parquet as pq
-        except ImportError:
+    def columns(self) -> list[Hashable] | None:
+        """The columns of the first file (``None`` if they cannot be known up front)."""
+        if not self._prunable():
             return None
-        return pq.read_schema(self.path)
+        try:
+            return self._header(self.files()[0])
+        except Exception:
+            return None
 
-    def plan_read(self, plan: list[_Step]) -> tuple[list[Hashable] | None, list[str], Any]:
-        """``(columns to read, conditions applied while reading, arrow filter)``."""
-        needed = _needed_after(plan)
-        columns: list[Hashable] | None = None
-        if needed is not None:
-            available = self.columns()
-            if available is not None:
-                wanted = set(needed)
-                if self.kind == "csv" and self.options.get("parse_dates"):
-                    wanted |= set(self.options["parse_dates"])
-                columns = [col for col in available if col in wanted] or available[:1]
-        used: list[str] = []
-        expression = None
-        if self.kind == "parquet" and self._filterable():
-            schema = self._schema()
-            for step in plan:
-                if step.condition is None:
-                    break
-                found = _arrow_filter(step.condition, step.scope, schema)
-                if found is not None:
-                    used.append(step.condition)
-                    expression = found if expression is None else expression & found
-        return columns, used, expression
+    def plain_columns(self) -> frozenset[Hashable]:
+        """Columns known not to be read as categorical."""
+        if self.kind == "csv" and ("dtype" in self.options or "converters" in self.options):
+            return frozenset()
+        if self.kind == "parquet" and (
+            "columns" in self.options or "dtype_backend" in self.options
+        ):
+            return frozenset()
+        try:
+            files = self.files()
+            derived = self._derived(files)
+            extra = set(derived.columns) if derived is not None else set()
+            if self.kind == "csv":
+                return frozenset({col for name in files for col in self._header(name)} | extra)
+            import pyarrow as pa
+
+            found: set[Hashable] = set()
+            for name in files:
+                found |= {
+                    item.name
+                    for item in _parquet_schema(name)
+                    if not pa.types.is_dictionary(item.type)
+                }
+            return frozenset(found | extra)
+        except Exception:
+            return frozenset()
 
     def _filterable(self) -> bool:
         if "filters" in self.options or self.options.get("engine", "auto") == "fastparquet":
             return False
         try:
-            return self._prunable() and self._schema() is not None
-        except Exception:
+            import pyarrow  # noqa: F401
+        except ImportError:
             return False
+        return self._prunable()
 
-    def read(self, plan: list[_Step]) -> DataFrame:
+    def plan_read(self, plan: list[_Step]) -> _Read:
+        """What to read for ``plan``: files, columns and filters."""
+        conditions = []
+        for step in plan:
+            if step.condition is None:
+                break
+            conditions.append(step)
+        files = self.files()
+        info = _Read(files, list(range(len(files))), None, None, conditions, multi=self.multi)
+        info.derived = self._derived(files) if self.multi else None
+        derived = list(info.derived.columns) if info.derived is not None else []
+        headers = None
+        if self._prunable() or info.derived is not None:
+            try:
+                headers = [self._header(name) for name in files]
+            except Exception:
+                headers = None
+        in_files = {col for header in headers or [] for col in header}
+        if info.derived is not None and headers is not None:
+            # Leave out the files whose partition values (or names) fail a condition.
+            for step in conditions:
+                names = _columns_of(step.condition)
+                if not names or not names <= set(derived) or names & in_files:
+                    continue
+                try:
+                    table = DataFrame(info.derived.iloc[info.kept].reset_index(drop=True))
+                    passed = _unwrap(_filter_impl(table, step.scope, (step.condition,)))
+                except Exception:  # noqa: S112 - such a condition just runs on the rows
+                    continue
+                rows = set(passed.index)
+                info.kept = [file for at, file in enumerate(info.kept) if at in rows]
+                info.skipped_by.append(step.condition)  # type: ignore[arg-type]
+        if self._prunable() and headers is not None:
+            info.headers = headers
+            found = list(dict.fromkeys(col for header in headers for col in header))
+            info.available = found + [col for col in derived if col not in in_files]
+            needed = _needed_after(plan)
+            if needed is not None:
+                wanted = set(needed)
+                if self.kind == "csv" and self.options.get("parse_dates"):
+                    wanted |= set(self.options["parse_dates"])
+                info.columns = [col for col in info.available if col in wanted]
+                info.columns = info.columns or info.available[:1]
+        if self.kind == "parquet" and info.kept and self._filterable():
+            try:
+                schema = _parquet_schema(files[info.kept[0]])
+            except Exception:
+                schema = None
+            for step in conditions if schema is not None else ():
+                found_filter = _arrow_filter(step.condition, step.scope, schema)  # type: ignore[arg-type]
+                if found_filter is not None:
+                    info.used.append(step.condition)  # type: ignore[arg-type]
+                    info.expression = (
+                        found_filter if info.expression is None else info.expression & found_filter
+                    )
+        return info
+
+    # -- reading ---------------------------------------------------------------
+
+    def _file_options(self, info: _Read, position: int) -> dict[str, Any]:
+        """The reader options for one file: its own columns, and filters for Parquet."""
+        options = dict(self.options)
+        if info.headers is not None:
+            header = info.headers[position]
+            own = header
+            if info.columns is not None:
+                own = [col for col in info.columns if col in header] or header[:1]
+                options["usecols" if self.kind == "csv" else "columns"] = own
+            if self.kind == "csv" and options.get("parse_dates"):  # the dates this file has
+                options["parse_dates"] = [col for col in options["parse_dates"] if col in own]
+        if self.kind == "parquet" and info.used:
+            if info.multi:  # each file has its own schema
+                schema = _parquet_schema(info.files[position])
+                expression = None
+                for step in info.conditions:
+                    found = _arrow_filter(str(step.condition), step.scope, schema)
+                    if found is not None:
+                        expression = found if expression is None else expression & found
+            else:
+                expression = info.expression
+            if expression is not None:
+                options["filters"] = expression
+        return options
+
+    def _pieces(self, info: _Read, position: int, chunk_size: int | None) -> Iterator[Any]:
+        """The data of one file, whole or in chunks of about ``chunk_size`` rows."""
         from ..io.readers import read_csv, read_parquet
 
-        columns, _, expression = self.plan_read(plan)
-        options = dict(self.options)
+        options = self._file_options(info, position)
+        source = info.files[position]
+        if chunk_size is None:
+            yield _unwrap(
+                read_csv(source, **options)
+                if self.kind == "csv"
+                else read_parquet(source, **options)
+            )
+            return
         if self.kind == "csv":
-            if columns is not None:
-                options["usecols"] = columns
-            return read_csv(self.path, **options)
-        if columns is not None:
-            options["columns"] = columns
+            if not _csv_chunkable(options):
+                yield _unwrap(read_csv(source, **options))
+                return
+            for chunk in read_csv(source, **options, chunksize=chunk_size):
+                yield _unwrap(chunk)
+            return
+        yield from _parquet_batches(source, options, chunk_size)
+
+    def chunks(self, info: _Read, chunk_size: int | None = None) -> Iterator[pd.DataFrame]:
+        """
+        The data, file by file (or in chunks), with the planned columns, derived
+        columns added and rows numbered as one table would number them.
+        """
+        offset = 0
+        keep_index = self.kind == "csv" and self.options.get("index_col") is not None
+        for position in info.kept:
+            for piece in self._pieces(info, position, chunk_size):
+                frame = self._ready(piece, info, position)
+                index = frame.index
+                counted = isinstance(index, pd.RangeIndex) and index.start == 0 and index.step == 1
+                # Several files are numbered as one table; so are the chunks of one
+                # file (a file read whole, with its own row labels, keeps them).
+                if not keep_index and (info.multi or (chunk_size is not None and counted)):
+                    frame.index = pd.RangeIndex(offset, offset + len(frame))
+                offset += len(frame)
+                yield frame
+
+    def _ready(self, frame: pd.DataFrame, info: _Read, position: int) -> pd.DataFrame:
+        if info.derived is not None:
+            frame = frame.copy()
+            for name in info.derived.columns:
+                if name in frame.columns or (info.columns is not None and name not in info.columns):
+                    continue  # a column of the file wins over a partition of the same name
+                values = info.derived[name]
+                frame[name] = values.take(np.full(len(frame), position)).set_axis(frame.index)
+        order = info.columns if info.columns is not None else info.available
+        if order is not None and list(frame.columns) != order:
+            frame = frame[[col for col in order if col in frame.columns]]
+        return frame
+
+    def _no_rows(self, info: _Read, order: list[Hashable] | None) -> pd.DataFrame:
+        """
+        No rows, when every file was left out: the columns of all files, typed as
+        in the first file that has rows.
+        """
+        found = None
+        for position in range(len(info.files)):
+            one = _Read(info.files, [position], info.columns, info.available, [], multi=info.multi)
+            one.derived, one.headers = info.derived, info.headers
+            frame = next(iter(self.chunks(one)))
+            if found is None or len(frame):
+                found = frame.iloc[0:0]
+            if len(frame):
+                break
+        assert found is not None  # noqa: S101 - a scan has at least one file
+        return found if order is None else _fill(found, order, {})
+
+    def read(self, plan: list[_Step]) -> DataFrame:
+        info = self.plan_read(plan)
+        frames = list(self.chunks(info))
+        order = info.columns if info.columns is not None else info.available
+        if not frames:
+            frames = [self._no_rows(info, order)]
+        if len(frames) == 1 and (order is None or list(frames[0].columns) == order):
+            return DataFrame(frames[0])
+        return DataFrame(_stack(frames, order))
+
+
+def _stack(
+    frames: list[pd.DataFrame], order: list[Hashable] | None, ignore_index: bool = False
+) -> pd.DataFrame:
+    """
+    The pieces of a scan, one below the other. A column missing from a piece,
+    or holding only missing values there (which CSV reads as decimals), is
+    missing in its rows, with the type the column has where it has values (an
+    integer column with gaps becomes float, as usual).
+    """
+    if order is None:
+        order = list(dict.fromkeys(col for frame in frames for col in frame.columns))
+    templates: dict[Hashable, pd.Series] = {}
+    typed: set[Hashable] = set()  # columns whose template comes from values
+    for frame in frames:
+        for col in frame.columns:
+            values = bool(len(frame)) and not frame[col].isna().all()
+            if col not in templates or (values and col not in typed):
+                templates[col] = frame[col].iloc[0:0]
+                if values:
+                    typed.add(col)
+    frames = [_fill(frame, order, templates, typed) for frame in frames]
+    # Leave out empty pieces: pandas is changing how they count towards the types.
+    frames = [frame for frame in frames if len(frame)] or frames[:1]
+    if len(frames) == 1:
+        return frames[0].reset_index(drop=True) if ignore_index else frames[0]
+    return pd.concat(frames, sort=False, ignore_index=ignore_index)
+
+
+def _fill(
+    frame: pd.DataFrame,
+    order: list[Hashable],
+    templates: dict[Hashable, pd.Series],
+    typed: set[Hashable] | None = None,
+) -> pd.DataFrame:
+    """
+    ``frame`` with the columns ``order``; those it lacks are missing values.
+    A column of ``typed`` holding only missing values takes its template's type.
+    """
+    missing = [col for col in order if col not in frame.columns]
+    if typed and len(frame):
+        missing += [
+            col
+            for col in order
+            if col in typed
+            and col in frame.columns
+            and frame[col].dtype != templates[col].dtype
+            and frame[col].isna().all()
+        ]
+    if missing:
+        frame = frame.copy()
+        for col in missing:
+            template = templates.get(col)
+            frame[col] = (
+                pd.Series(np.nan, index=frame.index)
+                if template is None
+                else template.reindex(frame.index)
+            )
+    return frame if list(frame.columns) == order else frame[order]
+
+
+def _read_lines(info: _Read) -> list[str]:
+    """How :meth:`LazyFrame.explain` describes what a scan reads."""
+    lines = []
+    total = len(info.files)
+    if info.multi:
+        if info.skipped_by:
+            shown = ", ".join(map(repr, info.skipped_by))
+            lines.append(
+                f"  reads {len(info.kept)} of {total} files (by their partition values: {shown})"
+            )
+        else:
+            lines.append(f"  reads {total} file{'s' if total != 1 else ''}")
+    if info.columns is None or info.available is None:
+        lines.append("  reads every column")
+    else:
+        shown = ", ".join(map(str, info.columns))
+        lines.append(f"  reads {len(info.columns)} of {len(info.available)} columns: {shown}")
+    lines.extend(f"  filters while reading: {condition!r}" for condition in info.used)
+    return lines
+
+
+def _partition_values(values: list[str]) -> pd.Series:
+    """Partition values as numbers when they all are, otherwise as text."""
+    found: list[Any] = [None if value == _MISSING_PARTITION else value for value in values]
+    present = [value for value in found if value is not None]
+    if present and all(_INTEGER.fullmatch(value) for value in present):
+        if len(present) == len(found):
+            return pd.Series([int(value) for value in found], dtype="int64")
+        return pd.Series([np.nan if value is None else int(value) for value in found], dtype=float)
+    try:
+        if present:
+            return pd.Series(
+                [np.nan if value is None else float(value) for value in found], dtype=float
+            )
+    except ValueError:
+        pass
+    return pd.Series(found)
+
+
+def _csv_chunkable(options: dict[str, Any]) -> bool:
+    """
+    False for CSV options that do not work chunk by chunk: footers, the pyarrow
+    engine, and categories (each chunk would find its own).
+    """
+    return not (
+        options.get("skipfooter")
+        or options.get("engine") == "pyarrow"
+        or options.get("iterator")
+        or "category" in str(options.get("dtype"))
+    )
+
+
+def _parquet_schema(source: Any) -> Any:
+    import pyarrow.parquet as pq
+
+    return pq.read_schema(source)
+
+
+def _parquet_batches(source: Any, options: dict[str, Any], chunk_size: int) -> Iterator[Any]:
+    """A Parquet file in batches of about ``chunk_size`` rows (whole if it cannot be split)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from ..io.readers import read_parquet
+
+    file = pq.ParquetFile(source)
+    schema = file.schema_arrow
+    index = (schema.pandas_metadata or {}).get("index_columns", [])
+    plain = set(options) <= {"columns", "filters", "engine"} and options.get("engine", "auto") in (
+        "auto",
+        "pyarrow",
+    )
+    counted = all(
+        isinstance(item, dict) and item.get("start", 0) == 0 and item.get("step", 1) == 1
+        for item in index
+    )
+    if not plain or not counted or any(pa.types.is_dictionary(item.type) for item in schema):
+        # Options pyarrow cannot apply batch by batch, a stored index or categories
+        # (whose categories could differ between batches): read the file whole.
+        yield _unwrap(read_parquet(source, **options))
+        return
+    expression = options.get("filters")
+    for batch in file.iter_batches(batch_size=chunk_size, columns=options.get("columns")):
+        table = pa.Table.from_batches([batch])
         if expression is not None:
-            options["filters"] = expression
-        return read_parquet(self.path, **options)
+            table = table.filter(expression)
+        yield table.to_pandas()
 
 
 def _arrow_filter(condition: str, scope: dict[str, Any], schema: Any) -> Any:
@@ -912,6 +1562,222 @@ def _arrow_filter(condition: str, scope: dict[str, Any], schema: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Streaming: a scan read chunk by chunk
+# ---------------------------------------------------------------------------
+
+_DEFAULT_CHUNK = 100_000
+_SIMPLE_AGGREGATE = re.compile(r"\s*([A-Za-z_]\w*)\(\s*([A-Za-z_]\w*)?\s*\)\s*")
+# How per-chunk results of an aggregate combine into the aggregate of all rows.
+_COMBINE = {
+    "n": "sum",
+    "count": "sum",
+    "sum": "sum",
+    "min": "min",
+    "max": "max",
+    "any": "any",
+    "all": "all",
+    "first": "first",
+    "last": "last",
+}
+_ORDERED = ("min", "max", "first", "last")  # their values depend on the column's type
+
+
+@dataclass
+class _Streaming:
+    """How a plan runs on a scan read chunk by chunk."""
+
+    cut: int  # the first steps, which run on each chunk
+    partial: list[_Step] | None = None  # per chunk: partial results of an aggregation
+    combine: list[_Step] | None = None  # on the stacked partial results
+    resume: int = 0  # where the plan carries on after the aggregation
+
+
+def _streams(step: _Step) -> bool:
+    """True for a step whose result on a table is its results on parts of it, stacked."""
+    if step.condition is not None:
+        return True
+    meta = step.meta
+    op = meta.get("op")
+    if op == "select":
+        return _plain_names(meta["args"])
+    if op == "define":
+        if meta.get("by") is not None or meta["items"]:
+            return False
+        scope = meta.get("scope", {})
+        for spec in meta["kwargs"].values():
+            if isinstance(spec, str):
+                if not (_row_wise(spec) and _position_free(spec, scope)):
+                    return False
+            elif callable(spec) or not (spec is None or pd.api.types.is_scalar(spec)):
+                return False
+        return True
+    if op == "join":
+        if meta["how"] in ("semi", "anti"):
+            return True
+        validate = meta["kwargs"].get("validate")
+        return meta["how"] in ("left", "inner") and validate in (
+            None,
+            "m:1",
+            "many_to_one",
+            "m:m",
+            "many_to_many",
+        )
+    return False
+
+
+def _streaming(plan: list[_Step], start: _State) -> _Streaming:
+    """Which steps of ``plan`` run chunk by chunk, and an aggregation that follows them."""
+    cut = 0
+    while cut < len(plan) and _streams(plan[cut]):
+        cut += 1
+    found = _Streaming(cut, resume=cut)
+    if cut == len(plan):
+        return found
+    state = _states(plan, start)[cut]
+    if state.grouping != ():
+        return found
+    step, keys, resume = plan[cut], [], cut + 1
+    if step.meta.get("op") == "group_by":
+        keys = list(step.meta["columns"])
+        if cut + 1 == len(plan) or plan[cut + 1].meta.get("by") is not None:
+            return found
+        step, resume = plan[cut + 1], cut + 2
+    elif step.meta.get("by") is not None:
+        keys = list(step.meta["by"])
+    if not all(isinstance(key, str) for key in keys) or not set(keys) <= state.plain:
+        return found  # categories: each chunk could have its own
+    parts = _partial_steps(step.meta, keys, state)
+    if parts is not None:
+        found.partial, found.combine = parts
+        found.resume = resume
+    return found
+
+
+def _partial_steps(
+    meta: dict[str, Any], keys: list[str], state: _State
+) -> tuple[list[_Step], list[_Step]] | None:
+    """Steps giving per-chunk partial results, and steps combining them (``None``: cannot)."""
+    from .manipulate import summarize
+    from .tidy import count
+
+    op = meta.get("op")
+    if op == "count":
+        columns = list(meta["columns"])
+        if not all(isinstance(col, str) for col in columns):
+            return None
+        every = keys + [col for col in columns if col not in keys]
+        if not set(every) <= state.plain:
+            return None
+        name, sort = meta["name"], meta.get("sort", False)
+        each = count(*every, wt=meta["wt"], name=name)
+        combined = count(*every, wt=name, name=name, sort=sort)
+        return [_Step(each)], [_Step(combined)]
+    if op != "summarize" or meta["items"]:
+        return None
+    partial: dict[str, Any] = {}
+    combine: dict[str, Any] = {}
+    for number, (name, spec) in enumerate(meta["kwargs"].items()):
+        match = _SIMPLE_AGGREGATE.fullmatch(spec) if isinstance(spec, str) else None
+        if match is None or name in keys:
+            return None
+        function, column = match[1], match[2]
+        if function not in _COMBINE and function != "mean":
+            return None
+        if (function == "n" and column) or (column is None and function not in ("n", "count")):
+            return None
+        if function in _ORDERED and column not in state.plain:
+            return None
+        part = f"pf_part_{number}"
+        if part in keys:
+            return None
+        if function == "mean":
+            partial[part], partial[part + "_n"] = f"sum({column})", f"count({column})"
+            combine[name] = functools.partial(_combined_mean, total=part, size=part + "_n")
+        else:
+            partial[part] = spec
+            combine[name] = f"{_COMBINE[function]}({part})"
+    by = keys or None
+    return [_Step(summarize(**partial, by=by))], [_Step(summarize(**combine, by=by))]
+
+
+def _combined_mean(group: Any, total: str, size: str) -> Any:
+    """The mean of a column from per-chunk sums and counts."""
+    count = _unwrap(group[size]).sum()
+    return _unwrap(group[total]).sum() / count if count else np.nan
+
+
+def _stream(scan: _Scan, plan: list[_Step], chunk_size: int, combine: bool = True) -> Any:
+    """Run ``plan`` on ``scan`` read chunk by chunk."""
+    how = _streaming(plan, _state_of(scan))
+    partial = how.partial if combine else None
+    info = scan.plan_read(plan)
+    order = info.columns if info.columns is not None else info.available
+    templates: dict[Hashable, pd.Series] = {}
+    offsets = dict.fromkeys(range(how.cut), 0)
+    pieces: list[pd.DataFrame] = []
+    empty = None
+    for chunk in scan.chunks(info, chunk_size):
+        if order is not None:
+            for col in chunk.columns:
+                templates.setdefault(col, chunk[col].iloc[0:0])
+            chunk = _fill(chunk, order, templates)
+        data = DataFrame(chunk)
+        for number in range(how.cut):
+            step = plan[number]
+            data = _execute(data, [step])
+            if step.meta.get("op") == "join" and step.meta["how"] in ("left", "inner"):
+                size = len(data)
+                data = DataFrame(
+                    _unwrap(data).set_axis(pd.RangeIndex(offsets[number], offsets[number] + size))
+                )
+                offsets[number] += size
+        if partial is None:
+            pieces.append(_unwrap(data))
+            continue
+        if len(data) == 0:
+            empty = data if empty is None else empty
+            continue
+        try:
+            pieces.append(_unwrap(_execute(data, partial)))
+        except Exception:
+            return _stream(scan, plan, chunk_size, combine=False)  # run it on the stacked rows
+    if not pieces and empty is None:  # no rows were read
+        return _execute(scan.read(plan), plan)
+    if partial is None:
+        return _execute(DataFrame(_stack(pieces, None)), plan[how.cut :])
+    if not pieces:
+        return _execute(empty, plan[how.cut :])
+    stacked = DataFrame(_stack(pieces, None, ignore_index=True))
+    try:
+        result = _execute(stacked, how.combine or [])
+    except Exception:
+        return _stream(scan, plan, chunk_size, combine=False)
+    return _execute(result, plan[how.resume :])
+
+
+def _streaming_lines(plan: list[_Step], start: _State, chunk_size: int) -> list[str]:
+    """How :meth:`LazyFrame.explain` describes a streaming run."""
+    how = _streaming(plan, start)
+    lines = [f"  streams chunks of up to {chunk_size:,} rows"]
+    if how.cut == 1:
+        lines.append("  step 1 runs on each chunk")
+    elif how.cut > 1:
+        lines.append(f"  steps 1-{how.cut} run on each chunk")
+    if how.partial is not None:
+        span = (
+            f"step {how.resume} adds"
+            if how.resume - how.cut == 1
+            else f"steps {how.cut + 1}-{how.resume} add"
+        )
+        lines.append(f"  {span} up the results of each chunk (only those are kept)")
+    elif how.cut < len(plan):
+        lines.append(f"  the chunks are stacked before step {how.cut + 1}")
+    else:
+        lines.append("  the chunks are stacked at the end")
+    return lines
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -951,8 +1817,9 @@ class LazyFrame:
         return self._steps
 
     def __rshift__(self, other: Callable[[Any], Any]) -> Any:
-        if _meta(other).get("op") == "collect":
-            return self.collect()
+        meta = _meta(other)
+        if meta.get("op") == "collect":
+            return self.collect(streaming=meta["streaming"], chunk_size=meta["chunk_size"])
         if not callable(other):
             raise PipeFrameTypeError(
                 f"Pipe operator '>>' requires a verb or callable, got {type(other).__name__}"
@@ -960,32 +1827,48 @@ class LazyFrame:
         added = other.steps if isinstance(other, Pipeline) else (other,)
         return LazyFrame(self._data, self._steps + tuple(added))
 
-    def collect(self) -> Any:
-        """Plan the recorded verbs and run them; returns what the last verb returns."""
-        plan = _optimise(self._steps)
+    def collect(self, *, streaming: bool = False, chunk_size: int = _DEFAULT_CHUNK) -> Any:
+        """
+        Plan the recorded verbs and run them; returns what the last verb returns.
+
+        With ``streaming=True`` a plan that starts from :func:`scan_csv` or
+        :func:`scan_parquet` reads its files in chunks of about ``chunk_size``
+        rows, for files larger than memory: see :func:`collect`.
+        """
+        _check_chunk_size(chunk_size)
+        plan = _optimise(self._steps, _state_of(self._data))
         data = self._data
         if isinstance(data, _Scan):
             try:
+                if streaming:
+                    return _stream(data, plan, chunk_size)
                 data = data.read(plan)
             except Exception as exc:
-                _add_note(exc, f"pipeframe: raised while reading {data.describe()}")
+                verb = "streaming" if streaming else "reading"
+                _add_note(exc, f"pipeframe: raised while {verb} {data.describe()}")
                 raise
         return _execute(data, plan)
 
-    def explain(self) -> str:
-        """The plan :meth:`collect` would run, with the changes the planner made."""
-        plan = _optimise(self._steps)
+    def explain(self, *, streaming: bool = False, chunk_size: int = _DEFAULT_CHUNK) -> str:
+        """
+        The plan :meth:`collect` would run, with the changes the planner made.
+
+        With ``streaming=True``, also which steps would run chunk by chunk.
+        """
+        _check_chunk_size(chunk_size)
+        start = _state_of(self._data)
+        plan = _optimise(self._steps, start)
         if isinstance(self._data, _Scan):
             scan = self._data
             lines = [f"lazy plan for {scan.describe()}: {_count(plan)}"]
-            columns, used, _ = scan.plan_read(plan)
-            available = scan.columns()
-            if columns is None or available is None:
-                lines.append("  reads every column")
+            try:
+                info = scan.plan_read(plan)
+            except Exception as exc:
+                lines.append(f"  cannot plan the read: {exc}")
             else:
-                shown = ", ".join(map(str, columns))
-                lines.append(f"  reads {len(columns)} of {len(available)} columns: {shown}")
-            lines.extend(f"  filters while reading: {condition!r}" for condition in used)
+                lines.extend(_read_lines(info))
+            if streaming:
+                lines.extend(_streaming_lines(plan, start, chunk_size))
         else:
             shape = getattr(self._data, "shape", None)
             source = f"{shape[0]} x {shape[1]}" if shape is not None else type(self._data).__name__
@@ -1022,9 +1905,15 @@ def lazy(data: Any) -> LazyFrame:
     return LazyFrame(data)
 
 
-def scan_csv(path: Any, **options: Any) -> LazyFrame:
+def scan_csv(
+    path: Any,
+    *,
+    id: str | None = None,
+    hive_partitioning: bool = True,
+    **options: Any,
+) -> LazyFrame:
     """
-    A lazy plan that starts by reading a CSV file, reading only the columns it uses.
+    A lazy plan that starts by reading CSV files, reading only the columns it uses.
 
     ``scan_csv(path) >> verbs... >> collect()`` gives the same result as
     ``read_csv(path) >> verbs...``. When the pipeline ends with ``select``,
@@ -1032,6 +1921,28 @@ def scan_csv(path: Any, **options: Any) -> LazyFrame:
     only the columns those steps read are parsed (``usecols=``). ``options``
     go to :func:`~pipeframe.read_csv`; ``usecols=`` or ``index_col=`` turn the
     column selection off.
+
+    ``path`` may also name several files: a pattern (``"sales/*.csv"``,
+    ``"logs/**/*.csv"``), a folder (every CSV file in it and its subfolders,
+    leaving out names that start with ``_`` or ``.``) or a list of paths. The
+    files are read in order (sorted, for a pattern or folder) and stacked as
+    :func:`~pipeframe.bind_rows` would: rows are numbered ``0..n-1``, and a
+    column missing from a file is missing in its rows.
+
+    Parameters
+    ----------
+    path : str, path object, list or buffer
+        The file, files or folder to read.
+    id : str, optional
+        Add a column of this name holding the file each row came from.
+    hive_partitioning : bool, default True
+        Turn ``key=value`` folder names (``sales/year=2024/month=1/part.csv``)
+        into columns ``year`` and ``month``, holding numbers when every value is
+        one (``__HIVE_DEFAULT_PARTITION__`` is a missing value). Filters on these
+        columns at the start of the plan leave out the files they rule out
+        without opening them. A column of the same name in the files wins.
+    **options
+        Passed to :func:`~pipeframe.read_csv` for each file.
 
     Examples
     --------
@@ -1041,13 +1952,21 @@ def scan_csv(path: Any, **options: Any) -> LazyFrame:
     ...     >> summarize(total="sum(revenue)", by="store")
     ...     >> collect()
     ... )  # parses only the store and revenue columns
+    >>> scan_csv("sales/*.csv", id="file") >> count("file") >> collect()
+    >>> scan_csv("sales/") >> filter("year == 2024") >> collect()  # sales/year=2024/...
     """
-    return LazyFrame(_Scan("csv", path, options))
+    return LazyFrame(_Scan("csv", path, options, id=id, hive=hive_partitioning))
 
 
-def scan_parquet(path: Any, **options: Any) -> LazyFrame:
+def scan_parquet(
+    path: Any,
+    *,
+    id: str | None = None,
+    hive_partitioning: bool = True,
+    **options: Any,
+) -> LazyFrame:
     """
-    A lazy plan that starts by reading a Parquet file: only the columns it uses,
+    A lazy plan that starts by reading Parquet files: only the columns it uses,
     with simple filters applied while reading.
 
     Columns are chosen as for :func:`scan_csv`. Filters at the start of the plan
@@ -1059,6 +1978,13 @@ def scan_parquet(path: Any, **options: Any) -> LazyFrame:
     filters are numbered ``0..n-1``. ``options`` go to
     :func:`~pipeframe.read_parquet`.
 
+    ``path`` may name several files, and ``id=`` and ``hive_partitioning=``
+    work, as for :func:`scan_csv`: ``scan_parquet("events/")`` reads a folder
+    partitioned as ``events/country=UK/part-0.parquet``, and a filter such as
+    ``"country == 'UK'"`` opens only the files of that partition. Unlike
+    ``read_parquet`` on such a folder, partition columns hold plain values
+    (numbers or text), not categories.
+
     Examples
     --------
     >>> (
@@ -1067,18 +1993,69 @@ def scan_parquet(path: Any, **options: Any) -> LazyFrame:
     ...     >> count("device")
     ...     >> collect()
     ... )
+    >>> scan_parquet("events/") >> filter("country == 'UK'") >> collect()
     """
-    return LazyFrame(_Scan("parquet", path, options))
+    return LazyFrame(_Scan("parquet", path, options, id=id, hive=hive_partitioning))
 
 
-def collect() -> Verb:
+def collect(*, streaming: bool = False, chunk_size: int = _DEFAULT_CHUNK) -> Verb:
     """
     Run a :func:`lazy` plan (``lazy(df) >> ... >> collect()``).
 
     On data that is not lazy it does nothing, so a pipeline ending with
     ``collect()`` works both ways.
+
+    Parameters
+    ----------
+    streaming : bool, default False
+        For a plan that starts from :func:`scan_csv` or :func:`scan_parquet`:
+        read the files in chunks of about ``chunk_size`` rows, so files larger
+        than memory can be processed. The first steps of the plan that work
+        row by row - filters, ``define`` with row-wise expressions, ``select``
+        of names, and left, inner, semi and anti joins - run on each chunk,
+        and only their results are kept. When the next step is a
+        ``summarize`` of ``n()``, ``count()``, ``count(x)``, ``sum``,
+        ``mean``, ``min``, ``max``, ``first``, ``last``, ``any`` or ``all``
+        of a column (grouped with ``group_by`` or ``by=``, or not), or a
+        ``count``, each chunk is summarised on its own and the partial
+        results are combined, so only one row per group is kept. The rest of
+        the plan runs on what was kept. The result is the same as without
+        streaming, except that sums and means of decimals may differ in the
+        last digits, and that CSV columns get their types chunk by chunk (pass
+        ``dtype=`` to the scan to fix them). On data in memory it makes no
+        difference. ``.explain(streaming=True)`` shows how a plan streams.
+    chunk_size : int, default 100_000
+        Rows per chunk (Parquet files are read in batches of about this many
+        rows; files with category columns are read whole).
+
+    Examples
+    --------
+    >>> (
+    ...     scan_csv("logs/*.csv")
+    ...     >> filter("status >= 500")
+    ...     >> count("path", sort=True)
+    ...     >> collect(streaming=True)
+    ... )
     """
-    return Verb(lambda data: data, "collect", meta={"op": "collect"})
+    _check_chunk_size(chunk_size)
+    return Verb(
+        lambda data: data,
+        "collect",
+        kwargs={
+            **({"streaming": True} if streaming else {}),
+            **({"chunk_size": chunk_size} if chunk_size != _DEFAULT_CHUNK else {}),
+        },
+        meta={"op": "collect", "streaming": streaming, "chunk_size": chunk_size},
+    )
+
+
+def _check_chunk_size(chunk_size: Any) -> None:
+    if (
+        isinstance(chunk_size, bool)
+        or not isinstance(chunk_size, int | np.integer)
+        or chunk_size < 1
+    ):
+        raise PipeFrameTypeError(f"chunk_size= must be a positive whole number; got {chunk_size!r}")
 
 
 __all__ = ["LazyFrame", "collect", "lazy", "scan_csv", "scan_parquet"]

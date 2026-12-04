@@ -65,6 +65,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 11. [Lazy Pipelines](#lazy-pipelines)
     - [lazy() and collect()](#lazy-and-collect)
     - [scan_csv() and scan_parquet()](#scan_csv-and-scan_parquet)
+    - [Streaming: collect(streaming=True)](#streaming-collectstreamingtrue)
 12. [I/O Operations](#io-operations)
 13. [Utility Functions](#utility-functions)
 
@@ -960,10 +961,15 @@ column of `x` (written on the left) with a column of `y`:
 | `'within(start, end, y_start, y_end)'` | x's range lies inside y's |
 | `'overlaps(start, end, y_start, y_end)'` | the two ranges overlap |
 | `'closest(time >= quoted_at)'` | of the rows that match everything else, the nearest one (all of them on ties) |
+| `"closest(time >= quoted_at, max_gap='5min')"` | the nearest one, if it is at most that far away |
 
 - `between`, `within` and `overlaps` include both ends. `bounds='[)'` (or `'(]'`,
   `'()'`) leaves ends out. For `overlaps`, ranges that only touch overlap only
   with `'[]'`.
+- `max_gap=` is a time span (`'5min'`, `'2D'`, anything `pd.Timedelta` reads) for
+  dates and times, or a number for numeric columns. The nearest match is found
+  first and dropped when it is further away; a gap of the wrong kind for the
+  columns raises a `PipeFrameTypeError`, a negative one a `PipeFrameValueError`.
 - `x.` and `y.` prefixes name the table explicitly (`'y.start <= x.date'`), and
   backticks quote unusual names (`` '`day of year` >= `from`' ``).
 - Columns compared with an inequality are kept from both tables, with `suffix`
@@ -979,6 +985,7 @@ column of `x` (written on the left) with a column of `y`:
 ```python
 events >> inner_join(periods, by=join_by('between(date, start, end)'))
 trades >> left_join(quotes, by=join_by('ticker', 'closest(time >= quoted_at)'))
+trades >> left_join(quotes, by=join_by('ticker', "closest(time >= quoted_at, max_gap='5min')"))
 sales >> semi_join(promotions, by=join_by('store', 'between(date, promo_start, promo_end)'))
 bookings >> inner_join(bookings, by=join_by('room', "overlaps(start, end, start, end, bounds='[)')"))
 ```
@@ -1657,9 +1664,9 @@ panels[0].set_ylim(0, None)                     # the panels share their axes
 
 ```python
 lazy(data) -> LazyFrame
-collect() -> Verb
-LazyFrame.collect()
-LazyFrame.explain() -> str
+collect(*, streaming=False, chunk_size=100_000) -> Verb
+LazyFrame.collect(*, streaming=False, chunk_size=100_000)
+LazyFrame.explain(*, streaming=False, chunk_size=100_000) -> str
 ```
 
 `lazy(data)` records the verbs piped into it instead of running them. `collect()`
@@ -1679,6 +1686,13 @@ The planner makes three changes:
     callables or arrays) and the condition reads none of them;
   - `select` of plain names that include every column the condition reads.
 
+  A condition that only reads the grouping columns also moves before the grouped
+  steps it follows: `group_by() >> summarize()`, `summarize(by=)`, `count()`,
+  `reframe()`, and grouped `define`, `filter`, `head`/`tail` and `slice_*` (callables
+  only in `summarize` and `reframe`, which receive one group at a time). Before a
+  `summarize` or `reframe` the grouping columns must not be categorical: those keep
+  a row for every category, even one the filter removes (`count()` does not).
+
   A condition that only reads columns of the right table of an inner join filters
   that table before the join. A `filter()` with several conditions is split, unless
   one of them looks across rows. An `@variable` holding several values that meets
@@ -1693,7 +1707,8 @@ The planner makes three changes:
 - **Unused columns are dropped before joins.** When the pipeline ends with `select`,
   `summarize`, `count` or `pull`, each mutating join only takes the keys and the
   columns that later steps read, from both tables. A column made by a suffix
-  (`amount_x`) keeps its source column. `join_by()` joins are not pruned.
+  (`amount_x`) keeps its source column. `join_by()` joins keep their condition
+  columns as well.
 
 Nothing moves across a step the planner does not understand: `head`/`tail`, steps
 with `by=`, callables, filters with callables, joins with `validate=`, right and full
@@ -1701,7 +1716,8 @@ joins and your own verbs. When a filter moves before a join, the rows are number
 `0..n-1` as the join numbers them, where running the steps in order leaves gaps. A
 filter moved before a `left_join` can also leave the joined integer columns as
 integers, where running the steps in order gives floats (because of the rows that
-found no match). If a step fails, the error notes which step (or run of conditions)
+found no match). Likewise, new integer or boolean columns of a grouped `define` can
+stay `int64` / `bool` when the moved filter removes the rows whose group is missing. If a step fails, the error notes which step (or run of conditions)
 of the plan raised it (Python 3.11+).
 
 ```python
@@ -1721,12 +1737,35 @@ lazy(orders) >> report        # and lazily
 ### scan_csv() and scan_parquet()
 
 ```python
-scan_csv(path, **options) -> LazyFrame
-scan_parquet(path, **options) -> LazyFrame
+scan_csv(path, *, id=None, hive_partitioning=True, **options) -> LazyFrame
+scan_parquet(path, *, id=None, hive_partitioning=True, **options) -> LazyFrame
 ```
 
-A lazy plan that starts by reading a file; `collect()` gives the same result as
+A lazy plan that starts by reading files; `collect()` gives the same result as
 `read_csv(path, **options) >> ...` (or `read_parquet`).
+
+- **Files.** `path` is a file, a pattern (`'sales/*.csv'`, `'logs/**/*.csv'`), a
+  folder (every file of the kind in it and its subfolders: `.csv`, `.tsv` and
+  compressed CSV, or `.parquet` / `.pq` / `.parq`; names starting with `_` or `.` are
+  left out) or a list of paths. A pattern or folder is read in sorted order, a list
+  in the order given; finding no file raises a `PipeFrameIOError`. The files are
+  stacked as `bind_rows()` would: rows are numbered `0..n-1` (unless CSV
+  `index_col=` is given), a column missing from a file is missing in its rows, and
+  a column with no values in one file takes its type from the others. `id='file'`
+  adds a column holding each row's file.
+- **Partitions.** With `hive_partitioning=True`, `key=value` folder names below the
+  pattern's fixed part, the folder or the lists' common folder
+  (`events/country=UK/day=3/part-0.parquet`) become columns, after the files'
+  own. Values are URL-decoded; `__HIVE_DEFAULT_PARTITION__` is a missing value.
+  A column holds integers when every value is one (floats with missing values),
+  decimals when every value is a number, text otherwise - plain values, not the
+  categories `read_parquet()` gives for a folder. Files at different depths give
+  no partition columns, and a file column of the same name wins.
+- **Files left out.** The conditions at the start of the plan that only read
+  partition columns (or the `id` column) are checked against each file's values,
+  and the files they rule out are not opened. The conditions still run on the rows
+  read. When every file is ruled out, the columns are typed as in the first file
+  that has rows.
 
 - **Columns.** When the pipeline ends with `select`, `summarize`, `count` or `pull`
   and every step before it is understood, only the columns the plan reads are read
@@ -1742,7 +1781,11 @@ A lazy plan that starts by reading a file; `collect()` gives the same result as
   through such filters are numbered `0..n-1`. Your own `filters=`, or
   `engine='fastparquet'`, turn this off.
 
-`.explain()` lists the columns read and the conditions used while reading:
+CSV files get their types file by file (and chunk by chunk when streaming), so a
+column with no values in the files read comes out as decimals; pass `dtype=` to
+fix it.
+
+`.explain()` lists the files and columns read and the conditions used while reading:
 
 ```python
 plan = (scan_parquet('events.parquet')
@@ -1758,6 +1801,58 @@ print(plan.explain())
 #   3. summarize(total='sum(amount)', sessions='n()', by='device')
 
 scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
+scan_csv('sales/*.csv', id='file') >> count('file') >> collect()
+scan_parquet('events/') >> filter("country == 'UK'") >> collect()   # opens events/country=UK/ only
+```
+
+### Streaming: collect(streaming=True)
+
+```python
+plan >> collect(streaming=True, chunk_size=100_000)
+plan.collect(streaming=True)
+print(plan.explain(streaming=True))
+```
+
+For a plan that starts with `scan_csv()` or `scan_parquet()`: read the files in chunks
+of about `chunk_size` rows, so files larger than memory can be processed.
+
+- **Steps run on each chunk.** The first steps of the plan that work row by row run
+  on each chunk, and only their results are kept: conditions that move (see
+  above), `define` with row-wise expressions or constants, `select` of plain names,
+  `semi_join` / `anti_join`, and `left_join` / `inner_join` (also with `join_by()`;
+  `validate=` only `'m:1'` or `'m:m'`). Rows are numbered as without streaming.
+- **Summaries are combined.** When the next step is a `count()` (with `wt=`,
+  `sort=` and on grouped data too) or a `summarize` (with `group_by()`, `by=` or on
+  the whole table) of `n()`, `count()`, `count(x)`, `sum(x)`, `mean(x)`, `min(x)`,
+  `max(x)`, `first(x)`, `last(x)`, `any(x)` or `all(x)` of a column, each chunk is
+  summarised and the partial results are combined (sums of sums, `mean` as a sum
+  over a count, ...), so only one row per group and chunk is kept. Grouping columns
+  must not be categorical. If combining fails, the plan runs again on the stacked
+  chunks.
+- **The rest** of the plan runs on what was kept, as `collect()` would.
+
+The result is the same as `collect()`: sums and means of decimals may differ in the
+last digits, and CSV columns are typed chunk by chunk. Parquet files are read in
+batches of row groups; files with category columns, a stored index or options
+pyarrow cannot apply batch by batch are read whole, as are CSV files with
+`skipfooter=`, `engine='pyarrow'` or category types. On data in memory, streaming
+makes no difference. `.explain(streaming=True)` shows which steps run on each chunk:
+
+```python
+plan = (scan_parquet('events/')
+    >> filter('amount > 100')
+    >> count('country', 'device', sort=True))
+print(plan.explain(streaming=True))
+# lazy plan for scan_parquet('events/'): 2 steps
+#   reads 3 files
+#   reads 3 of 6 columns: device, amount, country
+#   filters while reading: 'amount > 100'
+#   streams chunks of up to 100,000 rows
+#   step 1 runs on each chunk
+#   step 2 adds up the results of each chunk (only those are kept)
+#   1. filter('amount > 100')
+#   2. count('country', 'device', sort=True)
+plan >> collect(streaming=True)
 ```
 
 ---
@@ -1768,7 +1863,7 @@ scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
 
 **`read_csv(filepath, **kwargs)`**
 - Read CSV file
-- **Returns:** DataFrame
+- **Returns:** DataFrame (with `chunksize=n`, an iterator of DataFrames of up to `n` rows)
 
 **`read_excel(filepath, **kwargs)`**
 - Read Excel file

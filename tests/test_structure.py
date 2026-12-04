@@ -406,3 +406,11 @@ def test_unnest_grouped_and_errors(sales):
         clash >> unnest("data")
     assert repr(nest("a", name="h")) == "nest('a', name='h')"
     assert repr(unnest("data", keep_empty=True)) == "unnest('data', keep_empty=True)"
+
+
+def test_reframe_on_no_rows_keeps_the_output_types():
+    empty = DataFrame(pd.DataFrame({"x": pd.Series([], dtype=float)}))
+    result = empty >> reframe(q="x.quantile([0.5])", double="x * 2")
+    assert result.shape == (0, 2)
+    assert str(result.dtypes["q"]) == "float64"
+    assert str(result.dtypes["double"]) == "float64"

@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import operator
 import re
+import warnings
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from typing import Any
@@ -50,17 +51,19 @@ class _Condition:
 class JoinBy:
     """Join conditions made by :func:`join_by`; pass it as ``by=`` to a join."""
 
-    __slots__ = ("_sources", "closest", "conditions")
+    __slots__ = ("_sources", "closest", "conditions", "max_gap")
 
     def __init__(
         self,
         conditions: tuple[_Condition, ...],
         closest: _Condition | None,
         sources: tuple[str, ...],
+        max_gap: float | pd.Timedelta | None = None,
     ) -> None:
         self.conditions = conditions
         self.closest = closest
         self._sources = sources
+        self.max_gap = max_gap
 
     @property
     def equal(self) -> list[_Condition]:
@@ -93,6 +96,9 @@ def join_by(*conditions: str) -> JoinBy:
     * ``"closest(date >= quoted_at)"`` - a rolling (as-of) match: of the rows
       that satisfy the inequality (and the other conditions), only the closest
       one(s) are kept, e.g. the latest quote at or before each trade.
+      ``max_gap=`` drops the match when it is further away than that:
+      ``"closest(time >= quoted_at, max_gap='5min')"`` (a number for numeric
+      columns, a time span such as ``'5min'`` or ``'2D'`` for dates and times).
 
     ``x.`` and ``y.`` prefixes name the table explicitly (``"y.start <= x.date"``),
     and backticks quote unusual column names. ``between``, ``within`` and
@@ -108,6 +114,9 @@ def join_by(*conditions: str) -> JoinBy:
     --------
     >>> events >> inner_join(periods, by=join_by("between(date, start, end)"))
     >>> trades >> left_join(quotes, by=join_by("ticker", "closest(time >= quote_time)"))
+    >>> trades >> left_join(
+    ...     quotes, by=join_by("ticker", "closest(time >= quote_time, max_gap='5min')")
+    ... )
     >>> bookings >> inner_join(bookings, by=join_by("room", "overlaps(start, end, start, end)"))
     >>> sales >> semi_join(promotions, by=join_by("store", "date >= promo_start"))
     """
@@ -115,19 +124,20 @@ def join_by(*conditions: str) -> JoinBy:
         raise PipeFrameValueError("join_by() needs at least one condition")
     parsed: list[_Condition] = []
     closest: _Condition | None = None
+    max_gap: float | pd.Timedelta | None = None
     for text in conditions:
         if not isinstance(text, str):
             raise PipeFrameTypeError(
                 f"join_by() takes conditions as text, such as 'date >= start'; "
                 f"got {type(text).__name__}"
             )
-        found, rolling = _parse(text)
-        if rolling:
+        reader = _parse(text)
+        if reader.rolling:
             if closest is not None:
                 raise PipeFrameValueError("join_by() takes at most one closest(...) condition")
-            closest = found[0]
-        parsed.extend(found)
-    return JoinBy(tuple(parsed), closest, conditions)
+            closest, max_gap = reader.found[0], reader.max_gap
+        parsed.extend(reader.found)
+    return JoinBy(tuple(parsed), closest, conditions, max_gap)
 
 
 # ---------------------------------------------------------------------------
@@ -135,8 +145,8 @@ def join_by(*conditions: str) -> JoinBy:
 # ---------------------------------------------------------------------------
 
 
-def _parse(text: str) -> tuple[list[_Condition], bool]:
-    """The conditions in ``text``, and whether it is a ``closest(...)``."""
+def _parse(text: str) -> _Reader:
+    """A reader holding the conditions in ``text`` (``found``), and whether it is a ``closest``."""
     quoted: dict[str, str] = {}
 
     def placeholder(match: re.Match[str]) -> str:
@@ -152,11 +162,14 @@ def _parse(text: str) -> tuple[list[_Condition], bool]:
     reader = _Reader(text, quoted)
     if isinstance(node, ast.Name | ast.Attribute):
         _, column = reader.operand(node, "x")
-        return [_Condition(column, "==", column)], False
+        reader.found = [_Condition(column, "==", column)]
+        return reader
     if isinstance(node, ast.Compare):
-        return [reader.compare(node)], False
+        reader.found = [reader.compare(node)]
+        return reader
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _HELPERS:
-        return reader.helper(node.func.id, node)
+        reader.found = reader.helper(node.func.id, node)
+        return reader
     raise PipeFrameValueError(
         f"join_by(): {text!r} is not a condition; write 'column', 'x_col >= y_col', "
         "'between(x_col, y_low, y_high)', 'within(...)', 'overlaps(...)' or 'closest(...)'"
@@ -167,6 +180,9 @@ class _Reader:
     def __init__(self, text: str, quoted: dict[str, str]) -> None:
         self.text = text
         self.quoted = quoted
+        self.found: list[_Condition] = []
+        self.rolling = False
+        self.max_gap: float | pd.Timedelta | None = None
 
     def fail(self, why: str) -> PipeFrameValueError:
         return PipeFrameValueError(f"join_by({self.text!r}): {why}")
@@ -217,15 +233,44 @@ class _Reader:
             bounds = keyword.value.value
         return bounds
 
-    def helper(self, helper: str, call: ast.Call) -> tuple[list[_Condition], bool]:
+    def gap(self, call: ast.Call) -> float | pd.Timedelta | None:
+        """The ``max_gap=`` of a ``closest(...)``: a number or a time span."""
+        found: float | pd.Timedelta | None = None
+        for keyword in call.keywords:
+            if keyword.arg != "max_gap":
+                raise self.fail("closest() takes only max_gap= as a keyword")
+            node, sign = keyword.value, 1
+            if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub | ast.UAdd):
+                sign = -1 if isinstance(node.op, ast.USub) else 1
+                node = node.operand
+            value = node.value if isinstance(node, ast.Constant) else None
+            if sign == -1 and isinstance(value, int | float) and not isinstance(value, bool):
+                value = -value
+            if isinstance(value, bool) or not isinstance(value, int | float | str):
+                raise self.fail("max_gap= must be a number or a time span such as '5min'")
+            if isinstance(value, str):
+                try:
+                    found = _time_span(value)
+                except ValueError:
+                    raise self.fail(
+                        f"max_gap={value!r} is not a time span such as '5min'"
+                    ) from None
+            else:
+                found = value
+            if found < (pd.Timedelta(0) if isinstance(found, pd.Timedelta) else 0):
+                raise self.fail(f"max_gap= cannot be negative; got {value!r}")
+        return found
+
+    def helper(self, helper: str, call: ast.Call) -> list[_Condition]:
         args = call.args
         if helper == "closest":
-            if call.keywords or len(args) != 1 or not isinstance(args[0], ast.Compare):
+            if len(args) != 1 or not isinstance(args[0], ast.Compare):
                 raise self.fail("closest() takes one inequality, such as closest(date >= start)")
             found = self.compare(args[0])
             if found.op == "==":
                 raise self.fail("closest() needs an inequality (>=, >, <= or <), not ==")
-            return [found], True
+            self.rolling, self.max_gap = True, self.gap(call)
+            return [found]
         bounds = self.bounds(call, helper)
         low = ">=" if bounds[0] == "[" else ">"
         high = "<=" if bounds[1] == "]" else "<"
@@ -233,16 +278,16 @@ class _Reader:
             if len(args) != 3:
                 raise self.fail("between() takes a column of x and the low and high columns of y")
             value, lower, upper = args
-            return [self.pair(value, low, lower), self.pair(value, high, upper)], False
+            return [self.pair(value, low, lower), self.pair(value, high, upper)]
         if len(args) != 4:
             raise self.fail(f"{helper}() takes x's start and end, then y's start and end")
         x_start, x_end, y_start, y_end = args
         if helper == "within":
-            return [self.pair(x_start, low, y_start), self.pair(x_end, high, y_end)], False
+            return [self.pair(x_start, low, y_start), self.pair(x_end, high, y_end)]
         # overlaps: each range starts before the other ends. As in dplyr, ranges that
         # only touch overlap with bounds="[]"; any open end makes both tests strict.
         before, after = ("<=", ">=") if bounds == "[]" else ("<", ">")
-        return [self.pair(x_start, before, y_end), self.pair(x_end, after, y_start)], False
+        return [self.pair(x_start, before, y_end), self.pair(x_end, after, y_start)]
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +305,13 @@ def _check(x: pd.DataFrame, y: pd.DataFrame, spec: JoinBy) -> None:
             error = PipeFrameColumnError(missing, list(frame.columns))
             _add_note(error, f"pipeframe: join_by() looked for them in {table}")
             raise error
+
+
+def _time_span(text: str) -> pd.Timedelta:
+    """``pd.Timedelta(text)``, without the numpy deprecation pandas 2 triggers on numpy 2.4+."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", "The 'generic' unit", DeprecationWarning)
+        return pd.Timedelta(text)
 
 
 def _values(series: pd.Series) -> np.ndarray:
@@ -373,8 +425,39 @@ def _matches(x: pd.DataFrame, y: pd.DataFrame, spec: JoinBy) -> tuple[np.ndarray
         )
         nearest = (chosen == best).to_numpy()
         left_rows, right_rows = left_rows[nearest], right_rows[nearest]
+        if spec.max_gap is not None:
+            near = _within_gap(x, y, spec.closest, spec.max_gap, left_rows, right_rows)
+            left_rows, right_rows = left_rows[near], right_rows[near]
     order = np.lexsort((right_rows, left_rows))
     return left_rows[order], right_rows[order]
+
+
+def _within_gap(
+    x: pd.DataFrame,
+    y: pd.DataFrame,
+    cond: _Condition,
+    gap: float | pd.Timedelta,
+    left_rows: np.ndarray,
+    right_rows: np.ndarray,
+) -> np.ndarray:
+    """A mask of the pairs whose ``closest`` columns are at most ``gap`` apart."""
+    x_col, y_col = x[cond.left], y[cond.right]
+    left = _values(x_col)[left_rows]
+    right = _values(y_col)[right_rows]
+    timed = left.dtype.kind in "mM"
+    if not timed and not (left.dtype.kind in "iuf" and right.dtype.kind in "iuf"):
+        raise PipeFrameTypeError(
+            f"join_by(): max_gap= needs numbers, dates or times, but x.{cond.left} is "
+            f"{x_col.dtype} and y.{cond.right} is {y_col.dtype}"
+        )
+    if timed != isinstance(gap, pd.Timedelta):
+        kind = "a time span such as '5min'" if timed else "a number"
+        raise PipeFrameTypeError(
+            f"join_by(): max_gap= for x.{cond.left} ({x_col.dtype}) must be {kind}; got {gap!r}"
+        )
+    distance = np.abs(left - right)
+    limit = np.timedelta64(gap.value, "ns") if isinstance(gap, pd.Timedelta) else gap
+    return np.asarray(distance <= limit, dtype=bool)
 
 
 def _non_equi_join(

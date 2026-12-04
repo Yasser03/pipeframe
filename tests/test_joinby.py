@@ -340,6 +340,76 @@ def test_lazy_plans_move_filters_on_x_only(events, periods):
         (plan >> collect()).to_pandas().reset_index(drop=True),
         eager.to_pandas().reset_index(drop=True),
     )
-    pruned = lazy(events) >> left_join(periods, by=by) >> select("id")
-    assert "joins only" not in pruned.explain()  # join_by joins are not pruned
-    assert (pruned >> collect())["id"].to_list() == [1, 2, 2, 3, 4]
+    pruned = lazy(events) >> left_join(periods, by=by) >> select("id", "name")
+    assert "joins only the columns used later (and the keys): id, name" in pruned.explain()
+    result = pruned >> collect()
+    assert pairs(result) == [(1, "p1"), (2, "p1"), (2, "p2"), (3, "p3"), (4, None)]
+
+
+# ---------------------------------------------------------------------------
+# Rolling joins with a maximum gap
+# ---------------------------------------------------------------------------
+
+
+def test_max_gap_drops_matches_too_far_away(trades, quotes):
+    by = join_by("ticker", "closest(time >= quoted_at, max_gap=1)")
+    assert repr(by) == "join_by('ticker', 'closest(time >= quoted_at, max_gap=1)')"
+    rolled = trades >> left_join(quotes, by=by)
+    assert rolled["time"].to_list() == [3, 10, 4, 1]
+    assert rolled["quoted_at"].to_list()[0] == 3  # 3 - 3 = 0
+    assert rolled["price"].isna().to_list() == [False, True, True, True]  # 2, 2 and none
+    kept = trades >> inner_join(
+        quotes, by=join_by("ticker", "closest(time >= quoted_at, max_gap=2)")
+    )
+    assert list(zip(kept["time"], kept["price"], strict=True)) == [(3, 11), (10, 12), (4, 20)]
+    # the nearest match is chosen first: a further one within the gap does not replace it
+    near = DataFrame({"ticker": ["A"], "time": [10]})
+    assert (
+        near >> inner_join(quotes, by=join_by("ticker", "closest(time > quoted_at, max_gap=1.5)"))
+    ).shape[0] == 0
+
+
+def test_max_gap_with_dates_and_times():
+    trades = DataFrame({"time": pd.to_datetime(["2024-01-01 10:00", "2024-01-01 10:07"])})
+    quotes = DataFrame(
+        {"at": pd.to_datetime(["2024-01-01 09:58", "2024-01-01 10:00"]), "p": [1, 2]}
+    )
+    by = join_by("closest(time >= at, max_gap='5min')")
+    rolled = trades >> left_join(quotes, by=by)
+    assert rolled["p"].isna().to_list() == [False, True]
+    assert rolled["p"].to_list()[0] == 2
+    wide = trades >> left_join(quotes, by=join_by("closest(time >= at, max_gap='1h')"))
+    assert wide["p"].to_list() == [2, 2]
+    zero = trades >> semi_join(quotes, by=join_by("closest(time >= at, max_gap='0s')"))
+    assert zero.shape[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("condition", "message"),
+    [
+        ("closest(a >= b, gap=1)", "takes only max_gap= as a keyword"),
+        ("closest(a >= b, max_gap=[1])", "must be a number or a time span"),
+        ("closest(a >= b, max_gap=True)", "must be a number or a time span"),
+        ("closest(a >= b, max_gap='soon')", "is not a time span"),
+        ("closest(a >= b, max_gap=-1)", "cannot be negative"),
+        ("closest(a >= b, max_gap='-5min')", "cannot be negative"),
+    ],
+)
+def test_max_gap_errors(condition, message):
+    with pytest.raises(PipeFrameValueError, match=message):
+        join_by(condition)
+
+
+def test_max_gap_must_suit_the_columns(trades, quotes):
+    timed = DataFrame({"ticker": ["A"], "time": pd.to_datetime(["2024-01-01"])})
+    stamps = DataFrame({"ticker": ["A"], "quoted_at": pd.to_datetime(["2023-12-31"])})
+    with pytest.raises(PipeFrameTypeError, match="must be a time span such as '5min'"):
+        timed >> left_join(stamps, by=join_by("ticker", "closest(time >= quoted_at, max_gap=5)"))
+    with pytest.raises(PipeFrameTypeError, match="must be a number"):
+        trades >> left_join(
+            quotes, by=join_by("ticker", "closest(time >= quoted_at, max_gap='5min')")
+        )
+    words = DataFrame({"ticker": ["A"], "time": ["b"]})
+    names = DataFrame({"ticker": ["A"], "quoted_at": ["a"]})
+    with pytest.raises(PipeFrameTypeError, match="needs numbers, dates or times"):
+        words >> left_join(names, by=join_by("ticker", "closest(time >= quoted_at, max_gap=1)"))

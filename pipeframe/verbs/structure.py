@@ -498,10 +498,16 @@ def reframe(*, by: Any = None, **outputs: Any) -> Verb:
                 )
             for name, value in values.items():
                 columns[name].append(value.repeat(rows) if len(value) == 1 else value)
+        if not any(columns.values()):  # no groups: types from the outputs on no rows
+            for name, spec in outputs.items():
+                # An output that needs rows stays untyped.
+                with contextlib.suppress(Exception):
+                    columns[name].append(_reframe_values(data.iloc[0:0], name, spec, scope)[0:0])
         result = pd.DataFrame({col: _stack(pieces, data, col) for col, pieces in columns.items()})
         return DataFrame(result.reset_index(drop=True))
 
-    return _grouped_by(Verb(apply, "reframe", (), outputs), by)
+    meta = {"op": "reframe", "kwargs": outputs, "scope": scope}
+    return _grouped_by(Verb(apply, "reframe", (), outputs, meta=meta), by)
 
 
 # ---------------------------------------------------------------------------

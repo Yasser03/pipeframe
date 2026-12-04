@@ -33,17 +33,17 @@ pipeframe/
 │   │   ├── groupby.py         # GroupBy object
 │   │   ├── columns.py         # Selection helpers, across(), if_any(), if_all()
 │   │   ├── join.py            # left/right/inner/full/semi/anti/cross joins, bind_rows/cols
-│   │   ├── joinby.py          # join_by(): inequality, range and rolling (as-of) conditions
+│   │   ├── joinby.py          # join_by(): inequality, range and rolling (as-of) conditions, max_gap
 │   │   ├── tidy.py            # count, drop, pull, sample, slice_max/min, drop_na, fill_na, fill
 │   │   ├── structure.py       # complete, expand, crossing, full_seq, reframe, nest, unnest
 │   │   ├── plot.py            # plot(): the pipeline-ending chart verb, with facet= panels
-│   │   ├── lazy.py            # lazy(), scan_csv/parquet(), collect(): pushdown, top-n, pruning
+│   │   ├── lazy.py            # lazy(), multi-file scan_csv/parquet(), collect(streaming=): pushdown, top-n, pruning
 │   │   └── reshape.py         # pivot_longer/wider, separate, unite, ...
 │   ├── io/
 │   │   └── readers.py         # Readers and writers
 │   └── utils/
 │       └── helpers.py         # Pipeline profiling / debugging helpers
-├── tests/                     # 342 tests (pytest + Hypothesis)
+├── tests/                     # 382 tests (pytest + Hypothesis)
 │   ├── test_basic.py          # Core behaviour
 │   ├── test_verbs.py          # Verbs, pipelines, pandas interop, @variables
 │   ├── test_windows.py        # Grouped verbs, aggregates, window and time functions
@@ -54,7 +54,7 @@ pipeframe/
 │   ├── test_tidy.py           # count, drop, pull, sample, slice_max/min, missing values
 │   ├── test_structure.py      # complete, expand, crossing, full_seq, reframe, nest, unnest
 │   ├── test_plot.py           # plot() and facets (Agg backend)
-│   ├── test_lazy.py           # lazy plans and scans: pushdown, top-n, pruning, eager equivalence
+│   ├── test_lazy.py           # lazy plans, multi-file scans, streaming: pushdown, top-n, pruning
 │   ├── test_summarize.py      # Aggregation planner
 │   ├── test_security.py       # Known expression-escape attempts
 │   ├── test_compat.py         # pandas 2.0 - 3.x behaviour
@@ -81,8 +81,9 @@ pipeframe/
 - ✅ 105 exported verbs, helpers and classes
 - ✅ Joins, grouped verbs, window functions and `across()`
 - ✅ `complete()`, `expand()` / `crossing()`, `reframe()`, `nest()` / `unnest()` and the `plot()` verb with small multiples
-- ✅ Lazy pipelines with filter pushdown, top-n sorts and column pruning (`lazy()` / `collect()` / `.explain()`), and file scans that read only what a plan uses (`scan_csv()` / `scan_parquet()`)
-- ✅ Inequality, range and rolling joins (`join_by()`) and per-verb grouping (`by=`)
+- ✅ Lazy pipelines with filter pushdown, top-n sorts and column pruning (`lazy()` / `collect()` / `.explain()`), and file scans that read only what a plan uses (`scan_csv()` / `scan_parquet()`), over many files and partitioned folders
+- ✅ Streaming `collect(streaming=True)` for files larger than memory, combining per-chunk summaries
+- ✅ Inequality, range and rolling joins (`join_by()`, with `max_gap=`) and per-verb grouping (`by=`)
 - ✅ 11 data readers + 4 writers
 - ✅ 11 reshape operations
 - ✅ Complete GroupBy functionality
@@ -309,7 +310,7 @@ data, manipulation, pandas, dplyr, pipe, dataframe, tidyverse, grammar, data-sci
 
 - **Python Code**: ~11,400 lines in the package
 - **Documentation**: 50+ KB
-- **Tests**: 342 (pytest + Hypothesis), on pandas 2.0 - 3.x and numpy 1.23 - 2.x
+- **Tests**: 382 (pytest + Hypothesis), on pandas 2.0 - 3.x and numpy 1.23 - 2.x
 - **Type Hints**: 100% (checked with mypy)
 - **Dependencies**: pandas, numpy (+ optional: openpyxl, pyarrow, sqlalchemy, matplotlib)
 - **Python Support**: 3.10, 3.11, 3.12, 3.13, 3.14

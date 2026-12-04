@@ -124,6 +124,8 @@ orders >> left_join(customers, by='customer_id')
 
 # the latest price at or before each order (an as-of join)
 orders >> left_join(prices, by=join_by('product_id', 'closest(date >= valid_from)'))
+# ...as long as it is at most 30 days old
+orders >> left_join(prices, by=join_by('product_id', "closest(date >= valid_from, max_gap='30D')"))
 ```
 
 ### Sort and Limit
@@ -133,6 +135,22 @@ top_10 = (df
     >> arrange('-revenue')
     >> slice_rows(0, 10)
 )
+```
+
+### Large and Many Files
+
+```python
+# read only the columns and files a plan needs; stack every CSV file in a folder
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 0')
+    >> summarize(total='sum(revenue)', by='store')
+    >> collect())
+
+# files larger than memory: filter and summarise chunk by chunk
+(scan_parquet('events/')
+    >> filter('amount > 100')
+    >> count('device')
+    >> collect(streaming=True))
 ```
 
 ## Next Steps

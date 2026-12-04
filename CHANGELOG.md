@@ -138,6 +138,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reframe`, `slice_max` and `slice_min`: `summarize(total='sum(revenue)', by='store')`
   is `group_by('store') >> summarize(...) >> ungroup()`. It raises on data that is
   already grouped.
+- **Multi-file and partitioned scans.** `scan_csv()` and `scan_parquet()` take a
+  pattern (`'sales/*.csv'`, `'logs/**/*.csv'`), a folder or a list of paths. The files
+  are stacked as `bind_rows` would (rows numbered `0..n-1`, a column missing from a
+  file is missing in its rows); `id='file'` adds the file each row came from.
+  `key=value` folder names (`events/country=UK/part-0.parquet`) become columns
+  (`hive_partitioning=True`), with plain values rather than categories, and filters on
+  them at the start of the plan leave out the files they rule out without opening
+  them: `.explain()` shows "reads 1 of 3 files". pandas' own `read_parquet` on such a
+  folder fails when a partition value is missing; a scan reads it as a missing value.
+- **Streaming `collect(streaming=True, chunk_size=100_000)`** for scans of files larger
+  than memory. Filters, row-wise `define`s, `select`s of names and left, inner, semi and
+  anti joins at the start of the plan run on each chunk. A `summarize` of `n()`,
+  `count()`, `sum`, `mean`, `min`, `max`, `first`, `last`, `any` or `all` (grouped or
+  not) or a `count()` right after them is computed per chunk and the partial results
+  combined, so only one row per group is kept. The result is the same as without
+  streaming (sums of decimals may differ in the last digits). `.explain(streaming=True)`
+  shows how a plan streams. `read_csv(..., chunksize=n)` returns an iterator of
+  DataFrames.
+- **Rolling joins with a maximum gap**:
+  `join_by('ticker', "closest(time >= quoted_at, max_gap='5min')")` drops the nearest
+  match when it is further away than the gap (a number for numeric columns).
+- **More lazy rewrites.** A filter that only reads the grouping columns now moves before
+  the grouped steps it follows (`group_by() >> summarize()`, `summarize(by=)`,
+  `count()`, `reframe()`, grouped `define`, `filter`, `head` and `slice_*`), so fewer
+  rows are grouped. It stays in place for `summarize`/`reframe` on categorical groups,
+  which keep a row for every category. `join_by()` joins now carry only the columns
+  used later, as other joins do.
 - `pyarrow` joined the `test` dependency group, so the Parquet paths are tested
   (pyarrow 12 in the lowest-dependencies job).
 - Verbs carry a `meta` description of what they do, which the lazy planner reads.
@@ -176,6 +203,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Property-based tests (Hypothesis) and a security test suite of known escape attempts.
 
 ### Fixed
+- `count()` keeps the type of a key column with only missing values (pandas 2 turned
+  it into float64).
+- `reframe()` on no rows keeps the types of its outputs.
 - `peek(n=3)` ignored `n` and always showed 5 rows.
 - **Security:** string expressions could reach `os` through module attributes
   (`pd.io.common.os...`, `np.lib.format.os...`). They could also call `read_pickle`/`to_pickle`.
@@ -330,10 +360,10 @@ First production-ready release of PipeFrame - a modern data manipulation library
 ## Upcoming Releases
 
 ### [0.4.0] - Planned
-- Multi-file scans: `scan_csv('sales/*.csv')` and partitioned Parquet folders, reading only the partitions a filter needs
-- Filters on grouping columns moved before `summarize()` / `count()`, and column pruning for `join_by()` joins
-- Rolling joins with a maximum gap: `closest(time >= quoted_at)` within `'5min'`
-- Streaming `collect()` for row-wise plans over files larger than memory
+- `sink_parquet()` / `sink_csv()`: stream a plan's result to files without holding it in memory
+- Streaming top-n (`arrange() >> head(n)` keeps n rows per chunk) and more combinable aggregates (`sd`, `var`)
+- Reading the files of a multi-file scan in parallel
+- Scans as the right table of a join: `left_join(scan_parquet('customers/'), by='id')`
 
 ### Later
 - Alternative backends running lazy plans (Polars, DuckDB)

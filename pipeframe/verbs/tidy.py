@@ -13,6 +13,7 @@ Counting, sampling, column dropping and missing-value verbs.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Hashable
 from typing import Any
 
@@ -144,6 +145,10 @@ def count(
         grouped = data.groupby(keys, dropna=False, sort=True, observed=True)
         counts = grouped[wt].sum() if wt is not None else grouped.size()
         result = counts.rename(name).reset_index()
+        for key in keys:  # pandas 2 turns an all-missing key into float64
+            if result[key].dtype != data[key].dtype:
+                with contextlib.suppress(TypeError, ValueError):
+                    result[key] = result[key].astype(data[key].dtype)
         if sort:
             result = result.sort_values(name, ascending=False, kind="stable")
             result = result.reset_index(drop=True)
@@ -154,9 +159,8 @@ def count(
     }
     if sort:
         options["sort"] = True
-    return Verb(
-        apply, "count", columns, options, meta={"op": "count", "columns": columns, "wt": wt}
-    )
+    meta = {"op": "count", "columns": columns, "wt": wt, "name": name, "sort": sort}
+    return Verb(apply, "count", columns, options, meta=meta)
 
 
 def sample(
@@ -290,7 +294,7 @@ def slice_max(
         "slice_max",
         (order_by,),
         shown,
-        meta={"op": "slice", "order_by": order_by},
+        meta={"op": "slice", "order_by": order_by, "scope": scope},
     )
     return _grouped_by(step, by)
 
@@ -323,7 +327,7 @@ def slice_min(
         "slice_min",
         (order_by,),
         shown,
-        meta={"op": "slice", "order_by": order_by},
+        meta={"op": "slice", "order_by": order_by, "scope": scope},
     )
     return _grouped_by(step, by)
 

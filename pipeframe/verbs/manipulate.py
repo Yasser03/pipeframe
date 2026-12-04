@@ -41,7 +41,7 @@ from ..core.expressions import (
     per_group,
     row_mask,
 )
-from ..core.verb import Verb, verb
+from ..core.verb import Verb, is_data, verb
 from ..exceptions import (
     PipeFrameColumnError,
     PipeFrameError,
@@ -875,7 +875,7 @@ def summarize(*across_items: Across, by: Any = None, **kwargs: Any) -> Verb:
         "summarize",
         across_items,
         kwargs,
-        meta={"op": "summarize", "items": across_items, "kwargs": kwargs},
+        meta={"op": "summarize", "items": across_items, "kwargs": kwargs, "scope": scope},
     )
     return _grouped_by(step, by)
 
@@ -884,20 +884,28 @@ def summarize(*across_items: Across, by: Any = None, **kwargs: Any) -> Verb:
 summarise = summarize
 
 
-@verb
-def ungroup(df: Any) -> DataFrame:
+def _ungroup_impl(df: Any) -> DataFrame:
+    if isinstance(df, GroupBy):
+        return df.ungroup()
+    if isinstance(df, DataFrame):
+        return df
+    return DataFrame(df)
+
+
+def ungroup(*args: Any, **kwargs: Any) -> Any:
     """
     Remove grouping.
 
     Examples
     --------
     >>> df >> group_by("g") >> ungroup()
+    >>> ungroup(grouped)  # eager form
     """
-    if isinstance(df, GroupBy):
-        return df.ungroup()
-    if isinstance(df, DataFrame):
-        return df
-    return DataFrame(df)
+    if args and is_data(args[0]):
+        return _ungroup_impl(*args, **kwargs)
+    if args or kwargs:
+        raise PipeFrameTypeError("ungroup() takes no arguments in a pipeline: use ungroup()")
+    return Verb(_ungroup_impl, "ungroup", meta={"op": "ungroup"})
 
 
 # =============================================================================

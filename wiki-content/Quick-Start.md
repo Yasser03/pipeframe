@@ -169,6 +169,22 @@ orders >> left_join(customers, by='customer_id')    # add customer columns
 customers >> anti_join(orders, by='customer_id')    # customers who never ordered
 ```
 
+### Large and Many Files
+
+```python
+# read only the columns and files a plan needs; stack every CSV file in a folder
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 0')
+    >> summarize(total='sum(revenue)', by='store')
+    >> collect())
+
+# files larger than memory: filter and summarise chunk by chunk
+(scan_parquet('events/')
+    >> filter('amount > 100')
+    >> count('device')
+    >> collect(streaming=True))
+```
+
 ## Complete Example
 
 Here's a realistic data analysis pipeline:

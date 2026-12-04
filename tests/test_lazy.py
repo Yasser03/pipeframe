@@ -24,12 +24,15 @@ from pipeframe import (
     pull,
     read_csv,
     read_parquet,
+    reframe,
     scan_csv,
     scan_parquet,
     select,
     semi_join,
+    slice_max,
     starts_with,
     summarize,
+    ungroup,
 )
 from pipeframe.exceptions import (
     PipeFrameColumnError,
@@ -537,3 +540,323 @@ def test_scan_parquet_respects_the_users_options(orders_parquet):
     assert "reads every column" in text
     assert "filters while reading" not in text
     assert (chosen >> collect()).columns.tolist() == ["order_id", "qty"]
+
+
+# ---------------------------------------------------------------------------
+# Filters on grouping columns move before grouped steps
+# ---------------------------------------------------------------------------
+
+GROUPED_STEPS = [
+    (group_by("customer_id"), summarize(total="sum(amount)", n="n()")),
+    (summarize(total="sum(amount)", by="customer_id"),),
+    (count("customer_id", "product_id"),),
+    (group_by("customer_id") >> count("product_id"),),
+    (reframe(top="amount.nlargest(2)", by="customer_id"),),
+    (group_by("customer_id"), define(share="amount / sum(amount)")),
+    (group_by("customer_id"), filter("qty == max(qty)")),
+    (group_by("customer_id"), head(2)),
+    (slice_max("amount", by="customer_id"),),
+]
+
+
+@pytest.mark.parametrize("steps", GROUPED_STEPS)
+def test_filters_on_grouping_columns_move_before_grouped_steps(orders, steps):
+    eager, result, plan = run_both(orders, *steps, filter("customer_id < 5"))
+    assert_same(eager, result)
+    text = plan.explain()
+    assert "it only reads the grouping columns" in text
+    assert text.splitlines()[1] == "  1. filter('customer_id < 5')"
+
+
+def test_filters_that_stay_after_grouped_steps(orders):
+    # a column the summary makes, a callable, positions and ungroup() keep the filter in place
+    for steps in [
+        (summarize(total="sum(amount)", by="customer_id"), filter("total > 100")),
+        (
+            group_by("customer_id"),
+            summarize(total="sum(amount)"),
+            filter("customer_id + total > 0"),
+        ),
+        (group_by("customer_id"), define(n="row_number()"), ungroup(), filter("customer_id < 5")),
+        (summarize(top=lambda g: g["amount"].max(), by="customer_id"), filter("top > 100")),
+    ]:
+        eager, result, plan = run_both(orders, *steps)
+        assert_same(eager, result)
+        assert "grouping columns" not in plan.explain()
+    limits = np.arange(8)
+    eager, result, plan = run_both(
+        orders, summarize(n="n()", by="customer_id"), filter("customer_id < @limits")
+    )
+    assert_same(eager, result)
+    assert "moved" not in plan.explain()
+
+
+def test_categorical_groups_keep_their_empty_groups(orders):
+    data = DataFrame(
+        orders.to_pandas().assign(customer_id=lambda d: d["customer_id"].astype("category"))
+    )
+    eager, result, plan = run_both(
+        data, summarize(n="n()", by="customer_id"), filter("customer_id != 3")
+    )
+    assert_same(eager, result)  # every category keeps a row, so the filter stays after
+    assert "moved" not in plan.explain()
+    eager, result, plan = run_both(data, count("customer_id"), filter("customer_id != 3"))
+    assert_same(eager, result)  # count() only counts categories that occur: it can move
+    assert "it only reads the grouping columns" in plan.explain()
+
+
+def test_ungroup_works_in_and_out_of_pipelines(orders):
+    grouped = orders >> group_by("customer_id")
+    assert isinstance(grouped >> ungroup(), DataFrame)
+    assert isinstance(ungroup(grouped), DataFrame)
+    assert ungroup(orders) is orders
+    with pytest.raises(PipeFrameTypeError, match="takes no arguments"):
+        ungroup("customer_id")
+
+
+# ---------------------------------------------------------------------------
+# Several files and partitioned folders
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sales_folder(tmp_path):
+    """sales/year=*/region=*/part.csv and .parquet, and the same rows in one table."""
+    rng = np.random.default_rng(5)
+    pieces = []
+    for year in (2023, 2024):
+        for region in ("east west", "north", "south"):  # the order of the folder names
+            frame = pd.DataFrame(
+                {"store": rng.choice(list("abc"), 5), "revenue": rng.uniform(0, 100, 5).round(1)}
+            )
+            folder = tmp_path / "sales" / f"year={year}" / f"region={region.replace(' ', '%20')}"
+            folder.mkdir(parents=True)
+            frame.to_csv(folder / "part.csv", index=False)
+            pieces.append(frame.assign(year=year, region=region))
+    (tmp_path / "sales" / "_SUCCESS").write_text("")  # not data: left out
+    return tmp_path / "sales", pd.concat(pieces, ignore_index=True)
+
+
+def test_scan_csv_reads_a_partitioned_folder(sales_folder):
+    folder, rows = sales_folder
+    every = scan_csv(folder) >> collect()
+    pd.testing.assert_frame_equal(every.to_pandas(), rows)
+    plan = (
+        scan_csv(folder)
+        >> filter("year == 2024", "region != 'south'", "revenue > 20")
+        >> summarize(total="sum(revenue)", by="region")
+    )
+    text = plan.explain()
+    assert (
+        "reads 2 of 6 files (by their partition values: 'year == 2024', \"region != 'south'\")"
+        in text
+    )
+    assert "reads 3 of 4 columns: revenue, year, region" in text
+    expected = rows[(rows.year == 2024) & (rows.region != "south") & (rows.revenue > 20)]
+    result = (plan >> collect()).to_pandas()
+    assert result["region"].to_list() == ["east west", "north"]  # values are unquoted
+    np.testing.assert_allclose(
+        result["total"], expected.groupby("region")["revenue"].sum().to_numpy()
+    )
+    nothing = scan_csv(folder) >> filter("year == 1999") >> collect()
+    assert nothing.shape == (0, 4)
+    assert str(nothing.dtypes["year"]) == "int64"
+    assert str(nothing.dtypes["revenue"]) == "float64"
+
+
+def test_scan_patterns_lists_and_file_names(sales_folder):
+    folder, rows = sales_folder
+    pattern = scan_csv(str(folder / "*" / "*" / "*.csv"), id="file")
+    assert "reads 6 files" in pattern.explain()
+    found = pattern >> count("file") >> collect()
+    assert found["n"].to_list() == [5] * 6
+    assert all(name.endswith("part.csv") for name in found["file"].to_list())
+    files = [
+        folder / "year=2024" / "region=north" / "part.csv",
+        folder / "year=2023" / "region=south" / "part.csv",
+    ]
+    listed = scan_csv(files, hive_partitioning=False)
+    assert listed.explain().startswith("lazy plan for scan_csv([2 files])")
+    result = listed >> collect()
+    assert result.columns.tolist() == ["store", "revenue"]
+    assert list(result.index) == list(range(10))
+    expected = pd.concat([rows.iloc[20:25], rows.iloc[10:15]])  # in the order given
+    assert result["revenue"].to_list() == expected["revenue"].to_list()
+    with pytest.raises(PipeFrameIOError, match="found no csv files"):
+        scan_csv(str(folder / "*.nothing")) >> collect()
+    assert "cannot plan the read" in scan_csv(str(folder / "*.nothing")).explain()
+    with pytest.raises(PipeFrameTypeError, match="non-empty list"):
+        scan_csv([])
+
+
+def test_files_with_different_columns_stack_like_bind_rows(tmp_path):
+    folder = tmp_path / "mixed"
+    folder.mkdir()
+    pd.DataFrame({"a": [1, 2], "when": ["2024-01-01", "2024-01-02"]}).to_csv(
+        folder / "1.csv", index=False
+    )
+    pd.DataFrame({"a": [3], "b": ["q"]}).to_csv(folder / "2.csv", index=False)
+    pd.DataFrame({"a": [4], "b": [None]}).to_csv(folder / "3.csv", index=False)
+    result = (scan_csv(folder, parse_dates=["when"]) >> collect()).to_pandas()
+    assert result.columns.tolist() == ["a", "when", "b"]
+    assert result["when"].dtype.kind == "M"
+    assert result["when"].isna().to_list() == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert result["b"].to_list()[2] == "q"
+    assert result["b"].isna().sum() == 3
+    assert result["b"].dtype != "float64"  # an empty column in one file keeps the text type
+    picked = scan_csv(folder) >> select("b") >> collect()
+    assert picked.shape == (4, 1)
+
+
+def test_scan_parquet_reads_a_partitioned_dataset(tmp_path):
+    pytest.importorskip("pyarrow")
+    rows = pd.DataFrame(
+        {
+            "year": [2023, 2023, 2024, 2024, None],
+            "region": ["N", "S", "N", None, "S"],
+            "x": [1.0, 2.0, 3.0, 4.0, 5.0],
+        }
+    )
+    rows.to_parquet(tmp_path / "ds", partition_cols=["year", "region"])
+    every = scan_parquet(tmp_path / "ds") >> collect()
+    assert every.columns.tolist() == ["x", "year", "region"]
+    assert str(every.dtypes["year"]) == "float64"  # numbers, with a missing partition
+    assert not isinstance(every.dtypes["region"], pd.CategoricalDtype)  # plain values
+    assert sorted(every["x"].to_list()) == [1.0, 2.0, 3.0, 4.0, 5.0]
+    plan = scan_parquet(tmp_path / "ds") >> filter("region == 'N'", "x > 1") >> select("x", "year")
+    text = plan.explain()
+    assert "reads 2 of 5 files (by their partition values: \"region == 'N'\")" in text
+    assert "filters while reading: 'x > 1'" in text
+    assert (plan >> collect())["x"].to_list() == [3.0]
+    missing = scan_parquet(tmp_path / "ds") >> filter("year.isna()") >> collect()
+    assert missing["x"].to_list() == [5.0]
+
+
+# ---------------------------------------------------------------------------
+# Streaming
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def big_csv(tmp_path):
+    rng = np.random.default_rng(9)
+    n = 300
+    frame = pd.DataFrame(
+        {
+            "id": np.arange(n),
+            "store": rng.choice(["a", "b", "c"], n),
+            "revenue": rng.integers(0, 1000, n).astype(float),
+            "qty": rng.integers(1, 9, n),
+            "note": rng.choice(["x", "y", None], n),
+        }
+    )
+    path = tmp_path / "big.csv"
+    frame.to_csv(path, index=False)
+    return path
+
+
+STREAMED = [
+    (filter("revenue > 500"), select("id", "store", "qty")),
+    (
+        filter("qty > 3"),
+        define(value="revenue * qty"),
+        summarize(total="sum(value)", n="n()", by="store"),
+    ),
+    (
+        filter("store != 'b'"),
+        group_by("store", "qty"),
+        summarize(avg="mean(revenue)", top="max(revenue)", first="first(note)", seen="count(note)"),
+    ),
+    (filter("revenue > 100"), summarize(n="n()", low="min(qty)", last="last(id)")),
+    (count("store", "note", sort=True),),
+    (filter("qty > 2"), count("store", wt="qty", name="units")),
+    (
+        filter("qty > 2"),
+        summarize(total="sum(revenue)", by="store"),
+        filter("total > 1000"),
+        arrange("-total"),
+    ),
+    (summarize(middle="median(revenue)", by="store"),),  # not combinable: the chunks are stacked
+    (arrange("-revenue"), head(5)),
+]
+
+
+@pytest.mark.parametrize("steps", STREAMED)
+def test_streaming_gives_the_same_result(big_csv, steps):
+    plan = scan_csv(big_csv)
+    for verb in steps:
+        plan = plan >> verb
+    whole = plan >> collect()
+    for size in (3, 64, 10_000):
+        streamed = plan >> collect(streaming=True, chunk_size=size)
+        pd.testing.assert_frame_equal(whole.to_pandas(), streamed.to_pandas())
+    assert plan.collect(streaming=True, chunk_size=50).equals(whole)
+
+
+def test_streaming_explain(big_csv):
+    plan = scan_csv(big_csv) >> filter("qty > 3") >> summarize(n="n()", by="store")
+    text = plan.explain(streaming=True, chunk_size=5000)
+    assert "streams chunks of up to 5,000 rows" in text
+    assert "step 1 runs on each chunk" in text
+    assert "step 2 adds up the results of each chunk (only those are kept)" in text
+    stacked = (scan_csv(big_csv) >> arrange("qty") >> head(3)).explain(streaming=True)
+    assert "the chunks are stacked before step 1" in stacked
+    tail = (scan_csv(big_csv) >> filter("qty > 3") >> select("id")).explain(streaming=True)
+    assert "steps 1-2 run on each chunk" in tail
+    assert "stacked at the end" in tail
+    assert "streams" not in plan.explain()
+
+
+def test_streaming_joins_and_row_labels(big_csv):
+    stores = DataFrame({"store": ["a", "b", "c"], "city": ["X", "Y", "Z"]})
+    vip = DataFrame({"store": ["a", "c"]})
+    plan = (
+        scan_csv(big_csv)
+        >> semi_join(vip, by="store")
+        >> left_join(stores, by="store")
+        >> filter("qty > 4")
+        >> select("id", "city", "revenue")
+    )
+    whole = plan >> collect()
+    streamed = plan >> collect(streaming=True, chunk_size=13)
+    pd.testing.assert_frame_equal(whole.to_pandas(), streamed.to_pandas())  # labels included
+    assert "steps 1-4 run on each chunk" in plan.explain(streaming=True)
+
+
+def test_streaming_parquet_in_batches(tmp_path):
+    pytest.importorskip("pyarrow")
+    frame = pd.DataFrame({"a": np.arange(50), "b": ["x", "y"] * 25})
+    frame.to_parquet(tmp_path / "rows.parquet", row_group_size=7)
+    frame.set_axis(np.arange(50) * 10).to_parquet(tmp_path / "labels.parquet", row_group_size=7)
+    for name in ("rows.parquet", "labels.parquet"):
+        plan = scan_parquet(tmp_path / name) >> filter("a > 20", "b == 'x'")
+        whole = plan >> collect()
+        streamed = plan >> collect(streaming=True, chunk_size=4)
+        pd.testing.assert_frame_equal(whole.to_pandas(), streamed.to_pandas())
+    assert list(streamed.index)[:2] == [220, 240]  # a stored index is kept
+
+
+def test_streaming_choices_and_errors(orders, big_csv):
+    assert repr(collect(streaming=True, chunk_size=10)) == "collect(streaming=True, chunk_size=10)"
+    assert repr(collect()) == "collect()"
+    eager = orders >> collect(streaming=True)  # on data in memory: no difference
+    assert eager is orders
+    in_memory = lazy(orders) >> filter("qty > 2")
+    assert_same(orders >> filter("qty > 2"), in_memory >> collect(streaming=True))
+    for bad in (0, -3, 2.5, True):
+        with pytest.raises(PipeFrameTypeError, match="chunk_size= must be a positive whole number"):
+            collect(streaming=True, chunk_size=bad)
+    with pytest.raises(PipeFrameExpressionError) as caught:
+        scan_csv(big_csv) >> filter("nope > 1") >> collect(streaming=True)
+    if sys.version_info >= (3, 11):
+        assert any("raised while streaming scan_csv(" in note for note in caught.value.__notes__)
+    empty = scan_csv(big_csv) >> filter("qty > 100") >> summarize(n="n()", total="sum(revenue)")
+    pd.testing.assert_frame_equal(
+        (empty >> collect()).to_pandas(),
+        (empty >> collect(streaming=True, chunk_size=50)).to_pandas(),
+    )

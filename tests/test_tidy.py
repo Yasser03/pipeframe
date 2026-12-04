@@ -195,3 +195,10 @@ def test_slice_nullable_and_errors(pay):
         slice_max("salary", n=-1)
     with pytest.raises(PipeFrameValueError, match="between 0 and 1"):
         slice_min("salary", prop=2)
+
+
+def test_count_keeps_the_type_of_an_all_missing_key():
+    data = DataFrame(pd.DataFrame({"k": pd.Series([None, None], dtype=object), "x": [1, 2]}))
+    result = data >> count("k")
+    assert result["k"].dtype == object  # pandas 2 alone would give float64
+    assert result["n"].to_list() == [2]
