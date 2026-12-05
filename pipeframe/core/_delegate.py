@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import inspect
 from typing import Any
 
 import pandas as pd
@@ -41,8 +42,8 @@ def delegate(owner: Any, name: str) -> Any:
     except AttributeError:
         raise AttributeError(name) from None
     attr = getattr(data, name)
-    if not callable(attr):
-        return wrap(attr)
+    if not inspect.isroutine(attr):  # values, and objects such as .iloc and .plot that are
+        return wrap(attr)  # callable but also indexed or have attributes of their own
 
     @functools.wraps(attr)
     def method(*args: Any, **kwargs: Any) -> Any:

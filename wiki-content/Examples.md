@@ -397,6 +397,17 @@ busy = (scan_parquet('events/')
     >> collect(streaming=True)
 )
 
+# the spread of each country's amounts, and its 3 largest - still chunk by chunk
+spread = scan_parquet('events/') >> summarize(sd='std(amount)', by='country') >> collect(streaming=True)
+top = scan_parquet('events/') >> slice_max('amount', n=3, by='country') >> collect(streaming=True)
+
+# a scan as the right table of a join: only the Leeds partition and 2 columns are read
+leeds = (lazy(orders)
+    >> inner_join(scan_parquet('customers/'), by='customer_id')
+    >> filter("customer_city == 'Leeds'")
+    >> summarize(total='sum(order_amount)', by='customer_status')
+    >> collect())
+
 # keep the large orders, one Parquet file per store, without holding them in memory
 (scan_csv('sales/*.csv')
     >> filter('revenue > 500')

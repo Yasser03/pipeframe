@@ -113,7 +113,16 @@ def _as_list(value: Any) -> list[Hashable]:
     return list(value)
 
 
+def _lazy(value: Any) -> bool:
+    """True for a lazy plan (``lazy(df) >> ...`` or a scan), read when the join runs."""
+    from .lazy import LazyFrame
+
+    return isinstance(value, LazyFrame)
+
+
 def _data(value: Any, role: str) -> pd.DataFrame:
+    if _lazy(value):
+        value = value.collect()
     if isinstance(value, GroupBy):
         raise PipeFrameTypeError(f"The {role} table of a join must not be grouped; use ungroup()")
     return _frame(value, "join")
@@ -270,11 +279,11 @@ def _filtering_join(anti: bool, x: Any, y: Any, by: Any = None, **options: Any) 
 
 def _join_verb(name: str, impl: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """Eager when two tables are given (``join(x, y, ...)``), otherwise a verb."""
-    if len(args) >= 2 and isinstance(args[1], _JOINABLE):
+    if len(args) >= 2 and (isinstance(args[1], _JOINABLE) or _lazy(args[1])):
         return impl(*args, **kwargs)
     if not args:
         raise PipeFrameTypeError(f"{name}() needs the table to join with")
-    if not isinstance(args[0], _JOINABLE):
+    if not (isinstance(args[0], _JOINABLE) or _lazy(args[0])):
         raise PipeFrameTypeError(
             f"{name}() expects a DataFrame to join with, got {type(args[0]).__name__}"
         )
@@ -290,8 +299,22 @@ class _TableRepr:
 
     def __init__(self, table: Any) -> None:
         self.shape = getattr(table, "shape", None)
+        self.lazy = None
+        if _lazy(table):
+            from .lazy import _Scan
+
+            source = table._data
+            if isinstance(source, _Scan):
+                self.lazy = source.describe()
+            else:
+                shape = getattr(source, "shape", None)
+                self.lazy = f"table {shape[0]}x{shape[1]}" if shape else "table"
+            if table._steps:
+                self.lazy += f" >> {len(table._steps)} step" + "s" * (len(table._steps) > 1)
 
     def __repr__(self) -> str:
+        if self.lazy is not None:
+            return f"<lazy {self.lazy}>"
         return f"<table {self.shape[0]}x{self.shape[1]}>" if self.shape else "<table>"
 
 

@@ -5,6 +5,39 @@ All notable changes to PipeFrame will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - Unreleased
+
+### Added
+- **Streaming keeps rows as it reads.** With `collect(streaming=True)`, a step that keeps
+  only some rows runs on the rows it kept so far stacked with each new chunk, so only
+  those are held: `head(n)` (which then stops reading files), `tail(n)`,
+  `arrange(...) >> head(n)`, `slice_max()` / `slice_min()` with `n=` (per group too),
+  `group_by() >> head(n)` and `distinct()`. `.explain(streaming=True)` says which step
+  keeps which rows.
+- **More aggregates combined per chunk.** Streaming summaries now also combine `prod`,
+  `var`, `std` and `sem`; the spreads are combined from each chunk's count, mean and
+  variance, which keeps their precision.
+- **Parallel reads.** The files of a multi-file scan are read in threads while the plan
+  works on those already read: by default Parquet uses as many threads as there are
+  CPUs (at most 8) and CSV one. `scan_csv(..., threads=n)` / `scan_parquet(..., threads=n)`
+  set the number. Results, row order and errors (the first failing file in file order)
+  are the same as reading one file at a time; `.explain()` shows `reads 3 files, 3 at a time`.
+- **Scans as the right table of a join.** Any join takes a scan or another lazy plan as
+  its right table: `lazy(orders) >> left_join(scan_parquet('customers/'), by='customer_id')`.
+  In a lazy plan it is read once, when the join runs (also while the left side streams),
+  with the filters moved onto it - a partitioned folder opens only the partitions they
+  allow - and only the columns the join and later steps use (just the keys for
+  `semi_join()` / `anti_join()`). The planner learns its columns from the file headers
+  or schema, without reading data. Eagerly the lazy table is collected whole.
+
+### Fixed
+- `.iloc`, `.loc` and `.plot` of a PipeFrame Series or DataFrame are no longer wrapped
+  as methods (they are callable, but also indexed or with attributes of their own), so
+  `series.iloc[0]`, `series.loc['x']` and `series.plot.line()` work.
+- An error reading one file of a multi-file scan names the file (pandas 2.x and CSV
+  errors did not), and a damaged Parquet file raises a `PipeFrameIOError` when
+  streaming too, as it does without streaming.
+
 ## [0.3.0] - Unreleased
 
 ### ⚠️ Breaking changes
@@ -371,11 +404,6 @@ First production-ready release of PipeFrame - a modern data manipulation library
 
 ## Upcoming Releases
 
-### [0.4.0] - Planned
-- Streaming top-n (`arrange() >> head(n)` keeps n rows per chunk) and more combinable aggregates (`sd`, `var`)
-- Reading the files of a multi-file scan in parallel
-- Scans as the right table of a join: `left_join(scan_parquet('customers/'), by='id')`
-
 ### Later
 - Alternative backends running lazy plans (Polars, DuckDB)
 - SQL generation from pipes
@@ -392,7 +420,8 @@ For questions, issues, or suggestions:
 
 ---
 
-[0.3.0]: https://github.com/Yasser03/pipeframe/compare/v0.2.1...HEAD
+[0.4.0]: https://github.com/Yasser03/pipeframe/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Yasser03/pipeframe/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Yasser03/pipeframe/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Yasser03/pipeframe/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Yasser03/pipeframe/releases/tag/v0.1.0

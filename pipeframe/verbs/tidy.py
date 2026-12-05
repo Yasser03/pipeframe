@@ -294,7 +294,7 @@ def slice_max(
         "slice_max",
         (order_by,),
         shown,
-        meta={"op": "slice", "order_by": order_by, "scope": scope},
+        meta={"op": "slice", "order_by": order_by, "scope": scope, "n": n, "prop": prop},
     )
     return _grouped_by(step, by)
 
@@ -327,7 +327,7 @@ def slice_min(
         "slice_min",
         (order_by,),
         shown,
-        meta={"op": "slice", "order_by": order_by, "scope": scope},
+        meta={"op": "slice", "order_by": order_by, "scope": scope, "n": n, "prop": prop},
     )
     return _grouped_by(step, by)
 

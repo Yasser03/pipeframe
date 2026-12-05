@@ -671,7 +671,9 @@ move before joins, sorts, groupings, row-wise `define`s and `select`s, and filte
 grouping columns move before the grouped steps (`summarize`, `count`, ...);
 `arrange('col') >> head(n)` runs as a top-n that sorts only the rows that can be among
 the first `n`; and joins only carry the columns used later (when the pipeline ends
-with `select`, `summarize`, `count` or `pull`).
+with `select`, `summarize`, `count` or `pull`). The right table of a join can be a scan
+or another lazy plan: it is read once, when the join runs, with the filters moved onto
+it and only the columns the join needs.
 
 ```python
 plan = lazy(df) >> verb >> ...
@@ -704,7 +706,9 @@ not rule out. Options go to `read_csv()` / `read_parquet()`.
 are stacked as `bind_rows()` would, and `id='file'` adds the file of each row.
 `key=value` folder names (`events/country=UK/part-0.parquet`) become columns, and
 filters on them leave out the files they rule out (`hive_partitioning=False` turns
-this off).
+this off). Parquet files are read several at a time, in threads (`threads=` sets how
+many; by default the number of CPUs, at most 8); CSV files one at a time unless you pass
+`threads=`, which helps when reading waits on network drives or cloud storage.
 
 ```python
 plan = (scan_parquet('events.parquet')
@@ -716,20 +720,36 @@ result = plan >> collect()
 scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
 scan_csv('sales/*.csv', id='file') >> count('file') >> collect()
 scan_parquet('events/') >> filter("country == 'UK'") >> collect()   # opens country=UK only
+
+# a scan as the right table of a join: opens customers/customer_city=Leeds/ only
+(lazy(orders)
+    >> inner_join(scan_parquet('customers/'), by='customer_id')
+    >> filter("customer_city == 'Leeds'")
+    >> count('customer_status')
+    >> collect())
 ```
 
 ### collect(streaming=True)
 
 Read a scan in chunks, for files larger than memory. Filters, row-wise `define`s,
 `select`s and left, inner, semi and anti joins at the start of the plan run on each
-chunk; a `count()` or a `summarize` of `n()`, `sum`, `mean`, `min`, `max`, `first`,
-`last`, `any` or `all` right after them is computed per chunk and combined. The
-result is the same as `collect()` (sums of decimals may differ in the last digits).
+chunk. Right after them:
+
+- a `count()` or a `summarize` of `n()`, `sum`, `mean`, `min`, `max`, `first`, `last`,
+  `any`, `all`, `prod`, `var`, `std` or `sem` is computed per chunk and combined;
+- `head(n)` (which stops reading), `tail(n)`, `arrange() >> head(n)`, `slice_max()` /
+  `slice_min()` with `n=`, `group_by() >> head(n)` and `distinct()` keep their rows as
+  the chunks are read.
+
+The result is the same as `collect()` (sums of decimals may differ in the last digits).
 
 ```python
 plan = scan_parquet('events/') >> filter('amount > 100') >> count('country', 'device')
 print(plan.explain(streaming=True))   # which steps run on each chunk
 plan >> collect(streaming=True, chunk_size=100_000)
+
+# the 3 largest amounts per country, holding only those rows
+scan_parquet('events/') >> slice_max('amount', n=3, by='country') >> collect(streaming=True)
 ```
 
 ### sink_parquet() / sink_csv()

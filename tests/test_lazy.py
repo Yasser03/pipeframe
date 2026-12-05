@@ -1,6 +1,7 @@
 """lazy() / collect(): recorded pipelines, filter pushdown and column pruning."""
 
 import sys
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -14,7 +15,10 @@ from pipeframe import (
     arrange,
     collect,
     count,
+    cross_join,
     define,
+    desc,
+    distinct,
     filter,
     group_by,
     head,
@@ -30,8 +34,10 @@ from pipeframe import (
     select,
     semi_join,
     slice_max,
+    slice_min,
     starts_with,
     summarize,
+    tail,
     ungroup,
 )
 from pipeframe.exceptions import (
@@ -783,6 +789,22 @@ STREAMED = [
     ),
     (summarize(middle="median(revenue)", by="store"),),  # not combinable: the chunks are stacked
     (arrange("-revenue"), head(5)),
+    # spreads and products combine from per-chunk counts, means and variances
+    (summarize(v="var(revenue)", s="std(qty)", e="sem(revenue)", by="store"),),
+    (filter("id < 30"), summarize(p="prod(qty)", by="store")),
+    (filter("qty > 6"), summarize(s="std(revenue)", n="n()")),
+    # steps that keep some rows: only those are kept as the chunks are read
+    (filter("qty > 2"), arrange("store", desc("revenue")), head(8)),
+    (arrange("note"), head(4)),  # text, missing values last
+    (filter("revenue > 900"), head(6)),
+    (tail(5),),
+    (slice_max("revenue", n=4),),
+    (slice_min("qty", n=3),),  # ties with the third smallest are kept
+    (slice_max("revenue * qty", n=2, by="store"),),
+    (group_by("store"), slice_min("revenue", n=2, with_ties=False), summarize(t="sum(revenue)")),
+    (group_by("store", "qty"), head(1)),
+    (distinct("store", "qty"),),
+    (select("store", "note"), distinct(), arrange("store")),
 ]
 
 
@@ -795,7 +817,210 @@ def test_streaming_gives_the_same_result(big_csv, steps):
     for size in (3, 64, 10_000):
         streamed = plan >> collect(streaming=True, chunk_size=size)
         pd.testing.assert_frame_equal(whole.to_pandas(), streamed.to_pandas())
-    assert plan.collect(streaming=True, chunk_size=50).equals(whole)
+    streamed = plan.collect(streaming=True, chunk_size=50)
+    pd.testing.assert_frame_equal(whole.to_pandas(), streamed.to_pandas())
+
+
+@pytest.fixture
+def parquet_parts(tmp_path):
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    rng = np.random.default_rng(5)
+    for number in range(6):
+        size = 0 if number == 2 else 40 + number  # one empty file
+        pd.DataFrame(
+            {"id": np.arange(size) + 100 * number, "v": rng.integers(0, 50, size)}
+        ).to_parquet(folder / f"part-{number}.parquet", index=False, row_group_size=7)
+    return folder
+
+
+def test_files_read_in_threads_give_the_same_result(parquet_parts):
+    import threading
+
+    before = threading.active_count()
+    one = scan_parquet(parquet_parts, threads=1, id="file") >> filter("v > 10")
+    expected = (one >> collect()).to_pandas()
+    for threads in (None, 2, 6):
+        plan = scan_parquet(parquet_parts, threads=threads, id="file") >> filter("v > 10")
+        pd.testing.assert_frame_equal((plan >> collect()).to_pandas(), expected)  # labels too
+        streamed = plan >> collect(streaming=True, chunk_size=5)
+        pd.testing.assert_frame_equal(streamed.to_pandas(), expected)
+        first = plan >> head(3) >> collect(streaming=True, chunk_size=5)  # stops early
+        pd.testing.assert_frame_equal(first.to_pandas(), expected.head(3))
+    assert threading.active_count() == before  # no thread left running
+    assert "reads 6 files, 3 at a time" in scan_parquet(parquet_parts, threads=3).explain()
+    assert "at a time" not in one.explain()
+
+
+def test_csv_files_read_in_threads(tmp_path, parquet_parts):
+    folder = tmp_path / "csv"
+    folder.mkdir()
+    for path in sorted(parquet_parts.iterdir()):
+        pd.read_parquet(path).to_csv(folder / f"{path.stem}.csv", index=False)
+    whole = scan_csv(folder) >> collect()
+    assert "at a time" not in scan_csv(folder).explain()  # one at a time by default
+    threaded = scan_csv(folder, threads=4) >> collect()
+    pd.testing.assert_frame_equal(threaded.to_pandas(), whole.to_pandas())
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("threads", [1, 4])
+def test_errors_in_threads_come_in_file_order(tmp_path, streaming, threads):
+    # The first broken file in file order is reported, by name, however the
+    # threads finish; streaming Parquet errors are I/O errors as well.
+    for kind in ("parquet", "csv"):
+        folder = tmp_path / kind
+        folder.mkdir()
+        for number in range(4):
+            frame = pd.DataFrame({"x": [number]})
+            if kind == "parquet":
+                frame.to_parquet(folder / f"p{number}.parquet")
+            else:
+                frame.to_csv(folder / f"p{number}.csv", index=False)
+        for broken in ("p2", "p3"):
+            (folder / f"{broken}.{kind}").write_bytes(
+                b"not parquet" if kind == "parquet" else b'x\n"1,2\n'
+            )
+        scan = scan_parquet if kind == "parquet" else scan_csv
+        with pytest.raises(PipeFrameIOError, match=rf"p2\.{kind}") as raised:
+            scan(folder, threads=threads).collect(streaming=streaming)
+        assert f"p3.{kind}" not in str(raised.value)
+    with pytest.raises(PipeFrameTypeError, match="threads"):
+        scan_parquet(folder, threads=0)
+
+
+@pytest.fixture
+def people(tmp_path):
+    """A folder partitioned by country."""
+    folder = tmp_path / "people"
+    rows = {
+        "UK": {"id": [1, 2], "city": ["London", "Leeds"], "age": [30, 40], "notes": ["a", "b"]},
+        "FR": {"id": [3, 4], "city": ["Paris", "Lyon"], "age": [50, 60], "notes": ["c", "d"]},
+        "XX": {"id": [5], "city": ["Elsewhere"], "age": [70], "notes": ["e"]},
+    }
+    for country, columns in rows.items():
+        (folder / f"country={country}").mkdir(parents=True)
+        pd.DataFrame(columns).to_parquet(folder / f"country={country}" / "p.parquet", index=False)
+    return folder
+
+
+@pytest.fixture
+def spend():
+    return DataFrame({"id": [1, 1, 3, 4, 5, 2], "amount": [5.0, 6, 7, 8, 9, 10]})
+
+
+@pytest.fixture
+def parquet_reads(monkeypatch):
+    """The files read_parquet() reads, with the columns asked for."""
+    from pipeframe.io import readers
+
+    reads: list[tuple[str, Any]] = []
+    original = readers.read_parquet
+
+    def spy(path, *args, **kwargs):
+        reads.append((str(path), kwargs.get("columns")))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(readers, "read_parquet", spy)
+    return reads
+
+
+def test_scans_as_the_right_table_of_a_join(people, spend):
+    customers = scan_parquet(people) >> filter("country != 'XX'")
+    whole = customers >> collect()
+    for join in (left_join, inner_join, semi_join, anti_join):
+        expected = (spend >> join(whole, by="id")).to_pandas()
+        eager = spend >> join(customers, by="id")  # the scan is read whole
+        pd.testing.assert_frame_equal(eager.to_pandas(), expected)
+        planned = lazy(spend) >> join(customers, by="id") >> collect()
+        pd.testing.assert_frame_equal(planned.to_pandas(), expected)
+    assert repr(left_join(customers, by="id")).startswith("left_join(<lazy scan_parquet(")
+    pairs = lazy(spend) >> head(2) >> cross_join(customers >> select("city")) >> collect()
+    assert len(pairs) == 8
+
+
+def test_the_right_scan_reads_only_what_the_join_needs(people, spend, parquet_reads):
+    plan = (
+        lazy(spend)
+        >> inner_join(scan_parquet(people), by="id")
+        >> filter("country == 'UK'", "age > 35")  # on the right table: while reading it
+        >> select("id", "amount", "city")
+    )
+    text = plan.explain()
+    assert "reads the right table, <lazy scan_parquet(" in text
+    assert "filters the right table first: \"country == 'UK'\"" in text
+    result = plan >> collect()  # only the country=UK file is read
+    assert result.to_pandas().to_dict("list") == {"id": [2], "amount": [10.0], "city": ["Leeds"]}
+    assert len(parquet_reads) == 1
+    assert "country=UK" in parquet_reads[0][0]
+    assert sorted(parquet_reads[0][1]) == ["age", "city", "id"]  # not notes
+
+    parquet_reads.clear()
+    keys = scan_parquet(people) >> filter("country != 'XX'", "age >= 40")
+    assert (lazy(spend) >> semi_join(keys, by="id") >> collect())["id"].tolist() == [3, 4, 2]
+    assert {tuple(sorted(columns)) for _, columns in parquet_reads} == {("age", "id")}
+
+
+def test_the_right_scan_is_read_once_while_streaming(tmp_path, people, parquet_reads):
+    left = tmp_path / "spend.parquet"
+    pd.DataFrame({"id": np.arange(40) % 6, "amount": np.arange(40.0)}).to_parquet(left)
+    right = scan_parquet(people) >> filter("country != 'XX'")
+    plan = scan_parquet(left) >> left_join(right, by="id") >> filter("amount > 3")
+    streamed = plan >> collect(streaming=True, chunk_size=4)
+    pd.testing.assert_frame_equal(streamed.to_pandas(), (plan >> collect()).to_pandas())
+    assert sum("people" in path for path, _ in parquet_reads) == 4  # 2 files, read per collect
+
+
+def test_nested_lazy_right_tables_are_not_read_while_planning(tmp_path, parquet_reads):
+    pd.DataFrame({"id": [1, 2], "cid": [10, 20]}).to_parquet(tmp_path / "a.parquet", index=False)
+    pd.DataFrame({"cid": [10, 20], "city": ["X", "Y"]}).to_parquet(tmp_path / "b.parquet")
+    inner = scan_parquet(tmp_path / "a.parquet") >> left_join(
+        scan_parquet(tmp_path / "b.parquet"), by="cid"
+    )
+    plan = lazy(DataFrame({"id": [1, 2, 3]})) >> left_join(inner, by="id") >> select("id", "city")
+    plan.explain()
+    assert parquet_reads == []
+    assert (plan >> collect())["city"].tolist()[:2] == ["X", "Y"]
+    assert len(parquet_reads) == 2
+
+
+def test_lazy_right_tables_of_other_kinds(people, spend):
+    from pipeframe import join_by
+
+    customers = lazy(scan_parquet(people) >> filter("country != 'XX'") >> collect())
+    whole = customers >> collect()
+    rolling = join_by("closest(amount <= age)")
+    expected = spend >> left_join(whole >> select("age", "city"), by=rolling)
+    planned = lazy(spend) >> left_join(customers >> select("age", "city"), by=rolling) >> collect()
+    pd.testing.assert_frame_equal(planned.to_pandas(), expected.to_pandas())
+
+    # a right table whose columns cannot be found from no rows is read whole
+    odd = lazy(whole) >> define(first=lambda d: d["age"].iloc[0])
+    planned = lazy(spend) >> left_join(odd, by="id") >> select("id", "first") >> collect()
+    expected = spend >> left_join(odd >> collect(), by="id") >> select("id", "first")
+    pd.testing.assert_frame_equal(planned.to_pandas(), expected.to_pandas())
+
+
+def test_head_stops_reading(tmp_path):
+    folder = tmp_path / "parts"
+    folder.mkdir()
+    pd.DataFrame({"x": range(10)}).to_csv(folder / "a.csv", index=False)
+    (folder / "b.csv").write_text("x\n1\n2\n" + "3,4,5\n" * 3)  # a broken row
+    plan = scan_csv(folder) >> filter("x > 2") >> head(3)
+    assert (plan >> collect(streaming=True, chunk_size=4)).to_pandas()["x"].tolist() == [3, 4, 5]
+    with pytest.raises(PipeFrameIOError):
+        plan >> collect()  # reads both files
+
+
+def test_streamed_spreads_keep_their_precision(tmp_path):
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"g": rng.choice(["a", "b"], 2000), "x": 1e6 + rng.normal(0, 0.01, 2000)})
+    path = tmp_path / "x.parquet"
+    frame.to_parquet(path, index=False)
+    plan = scan_parquet(path) >> summarize(s="std(x)", v="var(x)", by="g")
+    whole = (plan >> collect()).to_pandas()
+    streamed = (plan >> collect(streaming=True, chunk_size=7)).to_pandas()
+    pd.testing.assert_frame_equal(whole, streamed, rtol=1e-6)
 
 
 def test_streaming_explain(big_csv):
@@ -804,8 +1029,13 @@ def test_streaming_explain(big_csv):
     assert "streams chunks of up to 5,000 rows" in text
     assert "step 1 runs on each chunk" in text
     assert "step 2 adds up the results of each chunk (only those are kept)" in text
-    stacked = (scan_csv(big_csv) >> arrange("qty") >> head(3)).explain(streaming=True)
+    stacked = (scan_csv(big_csv) >> arrange("qty")).explain(streaming=True)
     assert "the chunks are stacked before step 1" in stacked
+    top = (scan_csv(big_csv) >> arrange("qty") >> head(3)).explain(streaming=True)
+    assert "step 1 keeps only the first 3 rows of the sort as the chunks are read" in top
+    first = (scan_csv(big_csv) >> filter("qty > 3") >> head(4)).explain(streaming=True)
+    assert "step 2 keeps only the first 4 rows as the chunks are read" in first
+    assert "reading stops once 4 rows are kept" in first
     tail = (scan_csv(big_csv) >> filter("qty > 3") >> select("id")).explain(streaming=True)
     assert "steps 1-2 run on each chunk" in tail
     assert "stacked at the end" in tail

@@ -65,6 +65,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
 11. [Lazy Pipelines](#lazy-pipelines)
     - [lazy() and collect()](#lazy-and-collect)
     - [scan_csv() and scan_parquet()](#scan_csv-and-scan_parquet)
+    - [Joining a scan](#joining-a-scan)
     - [Streaming: collect(streaming=True)](#streaming-collectstreamingtrue)
     - [Sinks: sink_parquet() and sink_csv()](#sinks-sink_parquet-and-sink_csv)
 12. [I/O Operations](#io-operations)
@@ -889,6 +890,11 @@ left_join(orders, customers, by='customer_id')       # eager
 orders >> left_join(customers, 'customer_id')        # `by` given by position
 ```
 
+The right table can also be lazy - a [scan](#scan_csv-and-scan_parquet) or a `lazy()`
+plan. Eagerly it is collected whole; in a lazy plan it is read once, when the join
+runs, with only the rows and columns the join needs (see
+[Joining a scan](#joining-a-scan)).
+
 ### Mutating joins
 
 ```python
@@ -1675,7 +1681,7 @@ LazyFrame.explain(*, streaming=False, chunk_size=100_000) -> str
 the verbs in order. `.explain()` returns the plan as text, with a note on each step
 that the planner changed. `collect()` piped into data that is not lazy does nothing.
 
-The planner makes three changes:
+The planner makes these changes:
 
 - **Filters move earlier.** A condition that looks at each row on its own (no
   aggregates such as `mean()`, no window functions such as `lag()` or ranks) moves
@@ -1710,6 +1716,10 @@ The planner makes three changes:
   columns that later steps read, from both tables. A column made by a suffix
   (`amount_x`) keeps its source column. `join_by()` joins keep their condition
   columns as well.
+- **Lazy right tables are narrowed.** When the right table of a join is a scan or
+  another lazy plan, the conditions moved onto it and a `select` of the columns the
+  join needs are added to its plan, which runs once, when the join runs (see
+  [Joining a scan](#joining-a-scan)).
 
 Nothing moves across a step the planner does not understand: `head`/`tail`, steps
 with `by=`, callables, filters with callables, joins with `validate=`, right and full
@@ -1738,8 +1748,8 @@ lazy(orders) >> report        # and lazily
 ### scan_csv() and scan_parquet()
 
 ```python
-scan_csv(path, *, id=None, hive_partitioning=True, **options) -> LazyFrame
-scan_parquet(path, *, id=None, hive_partitioning=True, **options) -> LazyFrame
+scan_csv(path, *, id=None, hive_partitioning=True, threads=None, **options) -> LazyFrame
+scan_parquet(path, *, id=None, hive_partitioning=True, threads=None, **options) -> LazyFrame
 ```
 
 A lazy plan that starts by reading files; `collect()` gives the same result as
@@ -1781,6 +1791,13 @@ A lazy plan that starts by reading files; `collect()` gives the same result as
   so missing values behave as in pandas (`!=` and `not in` keep them). Rows read
   through such filters are numbered `0..n-1`. Your own `filters=`, or
   `engine='fastparquet'`, turn this off.
+- **Threads.** The files of a multi-file scan are read in `threads` threads, while
+  the plan works on the files already read; the result and its row order are the
+  same, and an error is raised for the first failing file in file order, naming it. By default
+  Parquet files use as many threads as there are CPUs (at most 8) and CSV files one:
+  pandas parses CSV holding Python's GIL, so threads help only when reading waits on
+  the disk or network (network drives, cloud storage). `threads` must be a whole
+  number of at least 1; `.explain()` shows `reads 3 files, 3 at a time`.
 
 CSV files get their types file by file (and chunk by chunk when streaming), so a
 column with no values in the files read comes out as decimals; pass `dtype=` to
@@ -1804,6 +1821,41 @@ print(plan.explain())
 scan_csv('sales.csv') >> filter('revenue > 0') >> count('store') >> collect()
 scan_csv('sales/*.csv', id='file') >> count('file') >> collect()
 scan_parquet('events/') >> filter("country == 'UK'") >> collect()   # opens events/country=UK/ only
+scan_csv('sales/*.csv', threads=2) >> count('store') >> collect()
+```
+
+### Joining a scan
+
+Any join takes a scan or another lazy plan as its right table, piped or eagerly.
+Outside a lazy plan the right table is collected whole. In a lazy plan:
+
+- **Read once, when the join runs.** Also when the left side streams: the right table
+  is read when the first chunk reaches the join and kept for the others.
+- **Rows.** Conditions that only read columns of the right table of an inner join
+  move onto the right table's plan, so a partitioned folder opens only the
+  partitions they allow and Parquet row groups are skipped.
+- **Columns.** The right table's plan selects the join keys and the columns later
+  steps read (when the pipeline ends with `select`, `summarize`, `count` or `pull`);
+  `semi_join()` and `anti_join()` read just the keys.
+- **Planning reads no data.** The planner learns the right table's columns by running
+  its plan on no rows, built from the file headers (CSV) or schema (Parquet).
+
+```python
+# customers/customer_city=Leeds/part-0.parquet, customers/customer_city=York/part-0.parquet
+plan = (lazy(orders)
+    >> inner_join(scan_parquet('customers/'), by='customer_id')
+    >> filter("customer_city == 'Leeds'")
+    >> summarize(total='sum(order_amount)', orders='n()', by='customer_status'))
+print(plan.explain())
+# lazy plan for data of 400 x 7: 2 steps
+#   1. inner_join(<lazy scan_parquet('customers/')>, by='customer_id')
+#        - reads the right table, <lazy scan_parquet('customers/')>, once when it runs
+#        - filters the right table first: "customer_city == 'Leeds'"
+#        - joins only the columns used later (and the keys): customer_status, order_amount
+#   2. summarize(total='sum(order_amount)', orders='n()', by='customer_status')
+plan >> collect()
+
+lazy(orders) >> anti_join(scan_parquet('customers/'), by='customer_id') >> collect()   # reads the keys only
 ```
 
 ### Streaming: collect(streaming=True)
@@ -1825,15 +1877,26 @@ of about `chunk_size` rows, so files larger than memory can be processed.
 - **Summaries are combined.** When the next step is a `count()` (with `wt=`,
   `sort=` and on grouped data too) or a `summarize` (with `group_by()`, `by=` or on
   the whole table) of `n()`, `count()`, `count(x)`, `sum(x)`, `mean(x)`, `min(x)`,
-  `max(x)`, `first(x)`, `last(x)`, `any(x)` or `all(x)` of a column, each chunk is
-  summarised and the partial results are combined (sums of sums, `mean` as a sum
-  over a count, ...), so only one row per group and chunk is kept. Grouping columns
-  must not be categorical. If combining fails, the plan runs again on the stacked
-  chunks.
+  `max(x)`, `first(x)`, `last(x)`, `any(x)`, `all(x)`, `prod(x)`, `var(x)`, `std(x)`
+  or `sem(x)` of a column, each chunk is summarised and the partial results are
+  combined (sums of sums, `mean` as a sum over a count, `var`/`std`/`sem` from each
+  chunk's count, mean and variance, which keeps their precision), so only one row
+  per group and chunk is kept. Grouping columns must not be categorical. If
+  combining fails, the plan runs again on the stacked chunks.
+- **Rows are kept as they are read.** When the next step keeps only some rows, it runs
+  on the rows it kept so far stacked with each new chunk, so only those are held:
+  - `head(n)`, which then stops reading files, and `tail(n)`;
+  - `arrange(...) >> head(n)` (a top-n), sorting by names or `desc()` of names;
+  - `slice_max()` / `slice_min()` with `n=` (not `prop=`), ordered by a column or a
+    row-wise expression, per group with `by=` or `group_by()` (grouping columns must
+    not be categorical);
+  - `group_by(...) >> head(n)`;
+  - `distinct()` keeping the first of each (the default).
 - **The rest** of the plan runs on what was kept, as `collect()` would.
 
 The result is the same as `collect()`: sums and means of decimals may differ in the
-last digits, and CSV columns are typed chunk by chunk. Parquet files are read in
+last digits, and CSV columns are typed chunk by chunk (when `head()` stops reading
+early, a CSV column with no values in the rows read comes out as decimals). Parquet files are read in
 batches of row groups; files with category columns, a stored index or options
 pyarrow cannot apply batch by batch are read whole, as are CSV files with
 `skipfooter=`, `engine='pyarrow'` or category types. On data in memory, streaming
@@ -1845,7 +1908,7 @@ plan = (scan_parquet('events/')
     >> count('country', 'device', sort=True))
 print(plan.explain(streaming=True))
 # lazy plan for scan_parquet('events/'): 2 steps
-#   reads 3 files
+#   reads 3 files, 3 at a time
 #   reads 3 of 6 columns: device, amount, country
 #   filters while reading: 'amount > 100'
 #   streams chunks of up to 100,000 rows
@@ -1854,6 +1917,14 @@ print(plan.explain(streaming=True))
 #   1. filter('amount > 100')
 #   2. count('country', 'device', sort=True)
 plan >> collect(streaming=True)
+
+top = (scan_parquet('events/')
+    >> filter("device == 'mobile'")
+    >> slice_max('amount', n=3, by='country'))
+print(top.explain(streaming=True))
+# ...
+#   step 2 keeps only the 3 rows with the largest amount of each group as the chunks are read
+top >> collect(streaming=True)   # 3 rows per country held, however large the files
 ```
 
 ### Sinks: sink_parquet() and sink_csv()

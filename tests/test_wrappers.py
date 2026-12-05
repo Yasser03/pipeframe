@@ -45,6 +45,19 @@ def test_unwrapped_pandas_methods_fall_through():
         _ = df.nonexistent
 
 
+def test_indexers_and_accessors_are_not_wrapped_as_methods():
+    data = DataFrame({"a": [10, 20, 30]}, index=["x", "y", "z"])
+    column = data["a"]
+    assert column.iloc[0] == 10
+    assert column.loc["y"] == 20
+    assert column.iat[2] == 30
+    assert data.at["z", "a"] == 30
+    assert column.iloc[1:].tolist() == [20, 30]
+    assert data.loc["x", "a"] == 10
+    assert callable(column.plot.line)
+    assert callable(data.plot.bar)
+
+
 def test_copy_and_pickle_round_trip():
     df = DataFrame({"x": [1, 2]})
     assert copy.deepcopy(df).to_dict() == df.to_dict()

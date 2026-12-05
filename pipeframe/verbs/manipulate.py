@@ -525,7 +525,13 @@ def distinct(*columns: str, **kwargs: Any) -> Verb:
     >>> df >> distinct()
     >>> df >> distinct("name", "city")
     """
-    return Verb(lambda df: _distinct_impl(df, *columns, **kwargs), "distinct", columns, kwargs)
+    return Verb(
+        lambda df: _distinct_impl(df, *columns, **kwargs),
+        "distinct",
+        columns,
+        kwargs,
+        meta={"op": "distinct", "columns": columns, "kwargs": kwargs},
+    )
 
 
 # =============================================================================
