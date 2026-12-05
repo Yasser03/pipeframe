@@ -183,6 +183,11 @@ customers >> anti_join(orders, by='customer_id')    # customers who never ordere
     >> filter('amount > 100')
     >> count('device')
     >> collect(streaming=True))
+
+# write the result chunk by chunk, one folder per store
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 0')
+    >> sink_parquet('sales_by_store', partition_by='store'))
 ```
 
 ## Complete Example

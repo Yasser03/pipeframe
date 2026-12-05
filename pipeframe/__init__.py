@@ -146,6 +146,7 @@ from .verbs.reshape import (
     unite,
     unstack,
 )
+from .verbs.sinks import sink_csv, sink_parquet
 from .verbs.structure import complete, crossing, expand, full_seq, nest, reframe, unnest
 from .verbs.tidy import (
     count,
@@ -213,6 +214,8 @@ __all__ = [
     "lazy",
     "scan_csv",
     "scan_parquet",
+    "sink_csv",
+    "sink_parquet",
     "join_by",
     "JoinBy",
     "collect",

@@ -156,6 +156,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   streaming (sums of decimals may differ in the last digits). `.explain(streaming=True)`
   shows how a plan streams. `read_csv(..., chunksize=n)` returns an iterator of
   DataFrames.
+- **Sinks: `sink_parquet(path)` / `sink_csv(path)`** end a pipeline by writing its
+  result (also as `LazyFrame.sink_parquet()` / `.sink_csv()`). After a scan whose
+  steps all run chunk by chunk, each chunk is written as soon as it is ready (a row
+  group per chunk in Parquet), so neither the input nor the result has to fit in
+  memory; other plans stream as far as they can and their result is written. The file
+  has the column types `collect()` would give: rows already written are written again
+  if a later chunk changes a type. `partition_by=` writes `key=value` folders with one
+  file per value and the same column types in every file, which the scans read back;
+  `overwrite=True` replaces a folder that already holds files. Files appear only once
+  complete, and nothing is left behind when the pipeline fails. Options go to
+  `pyarrow.parquet.ParquetWriter` or `DataFrame.to_csv` (gzip and other compressions
+  are inferred from the name).
 - **Rolling joins with a maximum gap**:
   `join_by('ticker', "closest(time >= quoted_at, max_gap='5min')")` drops the nearest
   match when it is further away than the gap (a number for numeric columns).
@@ -360,7 +372,6 @@ First production-ready release of PipeFrame - a modern data manipulation library
 ## Upcoming Releases
 
 ### [0.4.0] - Planned
-- `sink_parquet()` / `sink_csv()`: stream a plan's result to files without holding it in memory
 - Streaming top-n (`arrange() >> head(n)` keeps n rows per chunk) and more combinable aggregates (`sd`, `var`)
 - Reading the files of a multi-file scan in parallel
 - Scans as the right table of a join: `left_join(scan_parquet('customers/'), by='id')`

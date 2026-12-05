@@ -53,7 +53,7 @@ df >> filter('age > 30') >> group_by('dept') >> summarize(avg='mean(salary)') >>
 - 🧩 **Complete & Nest** - `complete()` adds the missing combinations (weeks without sales); `expand()` / `crossing()` build grids; `nest()` / `unnest()` for per-group models and list columns
 - 📐 **Multi-row Summaries** - `reframe()` returns several rows per group: quantiles, top-n, distinct values
 - 💤 **Lazy Pipelines** - `lazy(df)`, `scan_csv()` or `scan_parquet()` `>> ... >> collect()` reads only the columns a plan uses, moves filters early and runs `arrange() >> head()` as a top-n; `.explain()` shows the plan
-- 🗂️ **Many Files, Larger than Memory** - `scan_csv('sales/*.csv')`, partitioned folders that open only the partitions a filter needs, and `collect(streaming=True)` to process files chunk by chunk
+- 🗂️ **Many Files, Larger than Memory** - `scan_csv('sales/*.csv')`, partitioned folders that open only the partitions a filter needs, `collect(streaming=True)` to process files chunk by chunk, and `sink_parquet()` / `sink_csv()` to write results chunk by chunk, into `key=value` folders too
 - 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')` ends a pipeline with a matplotlib chart, one series per group, with `facet=` small multiples
 - 🔒 **Validated Expressions** - String expressions are parsed and checked against an allow-list
 - 🐼 **Pandas Compatible** - Pipe plain `pandas.DataFrame`s directly; every pandas method still works
@@ -547,6 +547,35 @@ is the same as `collect()`, except that sums and means of decimals may differ in
 last digits and CSV columns get their types chunk by chunk (pass `dtype=` to fix them).
 `read_csv(path, chunksize=n)` gives the chunks of a CSV file directly.
 
+#### Writing results: `sink_parquet()` / `sink_csv()`
+
+```python
+(scan_parquet('events/')
+    >> filter('amount > 100')
+    >> select('user_id', 'country', 'amount', 'date')
+    >> sink_parquet('big_spends.parquet', compression='zstd'))   # returns None
+
+scan_csv('sales/*.csv') >> sink_parquet('sales_by_store', partition_by='store')
+# sales_by_store/store=a/part-0.parquet, sales_by_store/store=b/part-0.parquet, ...
+scan_parquet('sales_by_store') >> filter("store == 'a'") >> collect()   # opens store=a/ only
+
+scan_parquet('events/') >> count('country', 'device') >> sink_csv('counts.csv')
+df >> sink_csv('snapshot.csv.gz')                     # eager data is written as it is
+```
+
+A sink ends a pipeline by writing its result to a file. When every step of a scan's
+plan runs chunk by chunk (filters, row-wise `define`s, `select`s and left, inner, semi
+and anti joins), each chunk is written as soon as it is ready, so neither the input nor
+the result has to fit in memory. Other plans stream as far as they can, as
+`collect(streaming=True)` does, and their result is written. The file has the column
+types `collect()` would give: if a later chunk turns an integer column decimal or fills
+in a column that was empty so far, the rows already written are written again with the
+new type. `partition_by=` writes one file per value into `key=value` folders, all with the
+same column types, which scans read back (and filter on without opening the other
+folders). A folder that already holds files is replaced only with `overwrite=True`. Files
+appear once they are complete; if the pipeline fails, nothing is left behind. Row labels
+are not written; other options go to pyarrow's `ParquetWriter` or to `DataFrame.to_csv`.
+
 ### pandas-style expressions
 
 ```python
@@ -1002,12 +1031,12 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ Multi-file scans: `scan_csv('sales/*.csv')` and partitioned folders, opening only the partitions a filter needs
 - ✅ Streaming `collect(streaming=True)` for files larger than memory, with per-chunk summaries
 - ✅ Rolling joins with a maximum gap: `closest(time >= quoted_at, max_gap='5min')`
+- ✅ Sinks: `sink_parquet()` / `sink_csv()` write results chunk by chunk, with `partition_by=` folders
 - ✅ Filters on grouping columns moved before grouped steps; column pruning for `join_by()` joins
 - ✅ pandas 2.0 - 3.x support
 - ✅ Comprehensive I/O and reshape operations
 
 ### Upcoming (v0.4.0)
-- [ ] `sink_parquet()` / `sink_csv()`: stream a plan's result to files without holding it in memory
 - [ ] Streaming top-n (`arrange() >> head(n)` keeps n rows per chunk) and more combinable aggregates (`sd`, `var`)
 - [ ] Reading the files of a multi-file scan in parallel
 - [ ] Scans as the right table of a join: `left_join(scan_parquet('customers/'), by='id')`

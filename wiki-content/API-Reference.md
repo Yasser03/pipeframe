@@ -732,6 +732,29 @@ print(plan.explain(streaming=True))   # which steps run on each chunk
 plan >> collect(streaming=True, chunk_size=100_000)
 ```
 
+### sink_parquet() / sink_csv()
+
+End a pipeline by writing its result to a file (the pipeline returns `None`). When
+every step of a scan's plan runs on each chunk, each chunk is written as soon as it is
+ready, so neither the input nor the result has to fit in memory; other plans stream as
+far as they can and their result is written. The file has the column types `collect()`
+would give. `partition_by=` writes `key=value` folders with one file per value, which
+the scans read back; `overwrite=True` replaces a folder that already holds files.
+Files appear only once complete. Options go to pyarrow's `ParquetWriter` or to
+`DataFrame.to_csv`.
+
+```python
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 500')
+    >> sink_parquet('big_sales.parquet', compression='zstd'))
+
+scan_parquet('events/') >> sink_parquet('by_device', partition_by='device')
+scan_parquet('by_device') >> filter("device == 'mobile'") >> collect()   # opens device=mobile only
+
+scan_parquet('events/') >> count('country') >> sink_csv('countries.csv')
+scan_csv('sales.csv').sink_csv('sales.csv.gz')   # LazyFrame method; gzip from the name
+```
+
 ---
 
 ## Utilities

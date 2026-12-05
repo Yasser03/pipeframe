@@ -151,6 +151,11 @@ top_10 = (df
     >> filter('amount > 100')
     >> count('device')
     >> collect(streaming=True))
+
+# write the result chunk by chunk, one folder per store
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 0')
+    >> sink_parquet('sales_by_store', partition_by='store'))
 ```
 
 ## Next Steps

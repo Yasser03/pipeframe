@@ -1706,31 +1706,39 @@ def _combined_mean(group: Any, total: str, size: str) -> Any:
     return _unwrap(group[total]).sum() / count if count else np.nan
 
 
-def _stream(scan: _Scan, plan: list[_Step], chunk_size: int, combine: bool = True) -> Any:
-    """Run ``plan`` on ``scan`` read chunk by chunk."""
-    how = _streaming(plan, _state_of(scan))
-    partial = how.partial if combine else None
-    info = scan.plan_read(plan)
+def _run_chunks(
+    scan: _Scan, info: _Read, plan: list[_Step], cut: int, chunk_size: int
+) -> Iterator[DataFrame]:
+    """Each chunk of ``scan``, after the first ``cut`` steps of ``plan``."""
     order = info.columns if info.columns is not None else info.available
     templates: dict[Hashable, pd.Series] = {}
-    offsets = dict.fromkeys(range(how.cut), 0)
-    pieces: list[pd.DataFrame] = []
-    empty = None
+    offsets = dict.fromkeys(range(cut), 0)
     for chunk in scan.chunks(info, chunk_size):
         if order is not None:
             for col in chunk.columns:
                 templates.setdefault(col, chunk[col].iloc[0:0])
             chunk = _fill(chunk, order, templates)
         data = DataFrame(chunk)
-        for number in range(how.cut):
+        for number in range(cut):
             step = plan[number]
             data = _execute(data, [step])
             if step.meta.get("op") == "join" and step.meta["how"] in ("left", "inner"):
+                # number the joined rows as the join of the whole table would
                 size = len(data)
-                data = DataFrame(
-                    _unwrap(data).set_axis(pd.RangeIndex(offsets[number], offsets[number] + size))
-                )
+                labels = pd.RangeIndex(offsets[number], offsets[number] + size)
+                data = DataFrame(_unwrap(data).set_axis(labels))
                 offsets[number] += size
+        yield data
+
+
+def _stream(scan: _Scan, plan: list[_Step], chunk_size: int, combine: bool = True) -> Any:
+    """Run ``plan`` on ``scan`` read chunk by chunk."""
+    how = _streaming(plan, _state_of(scan))
+    partial = how.partial if combine else None
+    info = scan.plan_read(plan)
+    pieces: list[pd.DataFrame] = []
+    empty = None
+    for data in _run_chunks(scan, info, plan, how.cut, chunk_size):
         if partial is None:
             pieces.append(_unwrap(data))
             continue
@@ -1773,7 +1781,7 @@ def _streaming_lines(plan: list[_Step], start: _State, chunk_size: int) -> list[
     elif how.cut < len(plan):
         lines.append(f"  the chunks are stacked before step {how.cut + 1}")
     else:
-        lines.append("  the chunks are stacked at the end")
+        lines.append("  the chunks are stacked at the end (a sink writes each one as it comes)")
     return lines
 
 
@@ -1820,6 +1828,8 @@ class LazyFrame:
         meta = _meta(other)
         if meta.get("op") == "collect":
             return self.collect(streaming=meta["streaming"], chunk_size=meta["chunk_size"])
+        if meta.get("op") == "sink":
+            return meta["run"](self)
         if not callable(other):
             raise PipeFrameTypeError(
                 f"Pipe operator '>>' requires a verb or callable, got {type(other).__name__}"
@@ -1848,6 +1858,18 @@ class LazyFrame:
                 _add_note(exc, f"pipeframe: raised while {verb} {data.describe()}")
                 raise
         return _execute(data, plan)
+
+    def sink_parquet(self, path: Any, **options: Any) -> None:
+        """Write the result to a Parquet file, chunk by chunk: see :func:`sink_parquet`."""
+        from .sinks import sink_parquet
+
+        return self >> sink_parquet(path, **options)
+
+    def sink_csv(self, path: Any, **options: Any) -> None:
+        """Write the result to a CSV file, chunk by chunk: see :func:`sink_csv`."""
+        from .sinks import sink_csv
+
+        return self >> sink_csv(path, **options)
 
     def explain(self, *, streaming: bool = False, chunk_size: int = _DEFAULT_CHUNK) -> str:
         """

@@ -66,6 +66,7 @@ Complete API documentation for PipeFrame - the modern, intuitive data manipulati
     - [lazy() and collect()](#lazy-and-collect)
     - [scan_csv() and scan_parquet()](#scan_csv-and-scan_parquet)
     - [Streaming: collect(streaming=True)](#streaming-collectstreamingtrue)
+    - [Sinks: sink_parquet() and sink_csv()](#sinks-sink_parquet-and-sink_csv)
 12. [I/O Operations](#io-operations)
 13. [Utility Functions](#utility-functions)
 
@@ -1853,6 +1854,64 @@ print(plan.explain(streaming=True))
 #   1. filter('amount > 100')
 #   2. count('country', 'device', sort=True)
 plan >> collect(streaming=True)
+```
+
+### Sinks: sink_parquet() and sink_csv()
+
+```python
+sink_parquet(path, *, partition_by=None, chunk_size=100_000, overwrite=False, **options) -> Verb
+sink_csv(path, *, partition_by=None, chunk_size=100_000, overwrite=False, **options) -> Verb
+LazyFrame.sink_parquet(path, **options) -> None
+LazyFrame.sink_csv(path, **options) -> None
+```
+
+End a pipeline by writing its result to a file; the pipeline returns `None`.
+
+- **Chunk by chunk.** After `scan_csv()` or `scan_parquet()`, when every step of the
+  plan runs on each chunk (filters, row-wise `define`s, `select`s of names, and left,
+  inner, semi and anti joins; see [Streaming](#streaming-collectstreamingtrue)), each
+  chunk is written as soon as it is ready: one row group per chunk in a Parquet
+  file, the rows appended to a CSV file. Neither the input nor the result has to fit
+  in memory. `.explain(streaming=True)` says when this happens ("the chunks are
+  stacked at the end (a sink writes each one as it comes)").
+- **Other plans** stream as far as they can, as `collect(streaming=True)` does, and
+  their result is written. On data in memory, lazy or not, the data or the result of
+  the plan is written; grouped data is written ungrouped and a Series as one column.
+- **Types.** The file has the column types `collect()` would give. When a later chunk
+  changes a column's type (an integer column gets missing values, a column empty so
+  far gets text), the rows already written to a Parquet file are written again with
+  the new type; in a CSV file, integers written earlier keep their integer form.
+- **`partition_by=`** (a column or a list of them) writes a folder with one file per
+  combination of values, `path/store=a/part-0.parquet`, leaving those columns out of
+  the files. All files get the same column types. Values are URL-encoded, and missing
+  values written as `__HIVE_DEFAULT_PARTITION__`, as the scans expect; reading the
+  folder back with `scan_parquet()` / `scan_csv()` gives the columns again (as numbers
+  when every value is one), and a filter on them opens only the matching folders. A
+  folder that already holds files raises unless `overwrite=True`, which replaces it.
+  At most 256 files are kept open at once; when more partitions come up, the file
+  used longest ago is finished and a later chunk for it starts `part-1`.
+- **Files appear once complete.** Rows are written to a hidden file (or folder)
+  beside the target, which takes its place at the end; if the pipeline fails, it is
+  removed. A single target file is always replaced, even the one the plan reads (with
+  `partition_by=` and `overwrite=True`, the folder it reads).
+- **Options.** `sink_parquet()` passes them to `pyarrow.parquet.ParquetWriter`
+  (`compression=`, `use_dictionary=`, ...; each chunk is a row group); `sink_csv()` to
+  `DataFrame.to_csv` (`sep=`, `na_rep=`, `float_format=`, `compression=`, inferred
+  from `'.csv.gz'`, `'.bz2'`, ...). Row labels are never written, so `index=` is
+  refused, as are `header=`, `mode=`, `partition_cols=` (use `partition_by=`) and zip
+  compression, which cannot take chunks.
+
+```python
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 500')
+    >> define(margin='revenue * 0.2')
+    >> sink_parquet('big_sales.parquet', compression='zstd'))
+
+scan_parquet('events/') >> sink_parquet('by_device', partition_by=['device', 'country'])
+scan_parquet('by_device') >> filter("device == 'mobile'") >> count('country') >> collect()
+
+scan_parquet('events/') >> summarize(spend='sum(amount)', by='user_id') >> sink_csv('spend.csv')
+scan_csv('sales/*.csv').sink_csv('sales.tsv', sep='\t')
 ```
 
 ---

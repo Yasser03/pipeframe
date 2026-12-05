@@ -48,7 +48,7 @@ result = (df
 - 🧩 **Complete & Nest** - `complete()` fills in missing combinations; `expand()` / `crossing()` build grids; `nest()` / `unnest()` for per-group models
 - 📐 **Multi-row Summaries** - `reframe()` for quantiles, top-n and distinct values per group
 - 💤 **Lazy Pipelines** - `lazy(df)` or `scan_csv()` / `scan_parquet()` `>> ... >> collect()` reads only the columns a plan uses, moves filters early and runs `arrange() >> head()` as a top-n
-- 🗂️ **Many Files, Larger than Memory** - `scan_csv('sales/*.csv')`, partitioned folders that open only the partitions a filter needs, `collect(streaming=True)`
+- 🗂️ **Many Files, Larger than Memory** - `scan_csv('sales/*.csv')`, partitioned folders that open only the partitions a filter needs, `collect(streaming=True)`, and `sink_parquet()` / `sink_csv()` to write results chunk by chunk
 - 📅 **Inequality & Rolling Joins** - `join_by('between(date, start, end)')`, as-of matches with `closest(time >= quoted_at, max_gap='5min')`
 - 🏷️ **Per-verb Grouping** - `summarize(..., by='store')`, no `group_by()` / `ungroup()` needed
 - 📈 **Charts in the Pipe** - `>> plot('date', 'revenue')`, one series per group, `facet=` small multiples

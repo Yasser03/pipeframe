@@ -380,7 +380,8 @@ scan_csv('sales.csv') >> count('store') >> collect()   # parses only the store c
 
 A scan can read many files - a pattern, a folder or a list - and a partitioned folder
 opens only the partitions a filter needs. With `collect(streaming=True)` the files are
-read in chunks, so they can be larger than memory:
+read in chunks, so they can be larger than memory, and a sink writes the result chunk
+by chunk:
 
 ```python
 # one CSV file per month, stacked, with the file of each row
@@ -395,6 +396,12 @@ busy = (scan_parquet('events/')
     >> count('country', 'device', sort=True)
     >> collect(streaming=True)
 )
+
+# keep the large orders, one Parquet file per store, without holding them in memory
+(scan_csv('sales/*.csv')
+    >> filter('revenue > 500')
+    >> sink_parquet('large_sales', partition_by='store'))
+scan_parquet('large_sales') >> filter("store == 'a'") >> collect()   # opens store=a only
 ```
 
 ---

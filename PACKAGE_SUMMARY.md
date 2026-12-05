@@ -15,7 +15,7 @@ This is a complete, production-ready Python package ready for GitHub and PyPI pu
 
 ```
 pipeframe/
-├── pipeframe/                  # Main package (~11,400 lines of Python)
+├── pipeframe/                  # Main package (~13,000 lines of Python)
 │   ├── __init__.py            # Public API; __version__ read from package metadata
 │   ├── _compat.py             # pandas 2.x / 3.x compatibility shims
 │   ├── exceptions.py          # Custom exception hierarchy (with "did you mean" hints)
@@ -38,12 +38,13 @@ pipeframe/
 │   │   ├── structure.py       # complete, expand, crossing, full_seq, reframe, nest, unnest
 │   │   ├── plot.py            # plot(): the pipeline-ending chart verb, with facet= panels
 │   │   ├── lazy.py            # lazy(), multi-file scan_csv/parquet(), collect(streaming=): pushdown, top-n, pruning
+│   │   ├── sinks.py           # sink_parquet() / sink_csv(): chunk-by-chunk writes, partition_by= folders
 │   │   └── reshape.py         # pivot_longer/wider, separate, unite, ...
 │   ├── io/
 │   │   └── readers.py         # Readers and writers
 │   └── utils/
 │       └── helpers.py         # Pipeline profiling / debugging helpers
-├── tests/                     # 382 tests (pytest + Hypothesis)
+├── tests/                     # 410 tests (pytest + Hypothesis)
 │   ├── test_basic.py          # Core behaviour
 │   ├── test_verbs.py          # Verbs, pipelines, pandas interop, @variables
 │   ├── test_windows.py        # Grouped verbs, aggregates, window and time functions
@@ -55,6 +56,7 @@ pipeframe/
 │   ├── test_structure.py      # complete, expand, crossing, full_seq, reframe, nest, unnest
 │   ├── test_plot.py           # plot() and facets (Agg backend)
 │   ├── test_lazy.py           # lazy plans, multi-file scans, streaming: pushdown, top-n, pruning
+│   ├── test_sinks.py          # sink_parquet() / sink_csv(): types across chunks, partitions, failures
 │   ├── test_summarize.py      # Aggregation planner
 │   ├── test_security.py       # Known expression-escape attempts
 │   ├── test_compat.py         # pandas 2.0 - 3.x behaviour
@@ -76,13 +78,14 @@ pipeframe/
 
 ## ✨ Key Features
 
-### 1. Complete Implementation (~11,400 lines)
+### 1. Complete Implementation (~13,000 lines)
 - ✅ Core DataFrame, Series, Index classes
-- ✅ 105 exported verbs, helpers and classes
+- ✅ 107 exported verbs, helpers and classes
 - ✅ Joins, grouped verbs, window functions and `across()`
 - ✅ `complete()`, `expand()` / `crossing()`, `reframe()`, `nest()` / `unnest()` and the `plot()` verb with small multiples
 - ✅ Lazy pipelines with filter pushdown, top-n sorts and column pruning (`lazy()` / `collect()` / `.explain()`), and file scans that read only what a plan uses (`scan_csv()` / `scan_parquet()`), over many files and partitioned folders
 - ✅ Streaming `collect(streaming=True)` for files larger than memory, combining per-chunk summaries
+- ✅ Sinks (`sink_parquet()` / `sink_csv()`) that write results chunk by chunk, into `partition_by=` folders too
 - ✅ Inequality, range and rolling joins (`join_by()`, with `max_gap=`) and per-verb grouping (`by=`)
 - ✅ 11 data readers + 4 writers
 - ✅ 11 reshape operations
@@ -308,9 +311,9 @@ data, manipulation, pandas, dplyr, pipe, dataframe, tidyverse, grammar, data-sci
 
 ## 📊 Package Statistics
 
-- **Python Code**: ~11,400 lines in the package
+- **Python Code**: ~13,000 lines in the package
 - **Documentation**: 50+ KB
-- **Tests**: 382 (pytest + Hypothesis), on pandas 2.0 - 3.x and numpy 1.23 - 2.x
+- **Tests**: 410 (pytest + Hypothesis), on pandas 2.0 - 3.x and numpy 1.23 - 2.x
 - **Type Hints**: 100% (checked with mypy)
 - **Dependencies**: pandas, numpy (+ optional: openpyxl, pyarrow, sqlalchemy, matplotlib)
 - **Python Support**: 3.10, 3.11, 3.12, 3.13, 3.14
