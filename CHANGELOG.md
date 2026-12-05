@@ -231,6 +231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DataFrame.map` (pandas >= 2.1 name; `applymap` kept as an alias). `Series` gained
   reflected arithmetic, logical operators, `all`, `any` and `between`.
 - Property-based tests (Hypothesis) and a security test suite of known escape attempts.
+- **Agent skill.** `skills/pipeframe/SKILL.md`, with references for every verb and for
+  large data, teaches AI coding agents (Claude Code and others that read `SKILL.md`)
+  to write correct PipeFrame code: expression rules, grouping, joins, lazy plans,
+  scans, streaming and sinks. Its examples run in the test suite.
 
 ### Fixed
 - `count()` keeps the type of a key column with only missing values (pandas 2 turned

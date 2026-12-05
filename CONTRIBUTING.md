@@ -272,6 +272,14 @@ class TestDataFrame:
 - Add usage examples
 - Note any security considerations
 
+### Agent Skill
+
+- `skills/pipeframe/` teaches AI coding agents to use PipeFrame. When a user-facing verb,
+  argument or behaviour changes, update it too: `SKILL.md` for the common rules,
+  `references/` for signatures and details
+- Its Python blocks run in `tests/test_skill.py`, in order, in a fresh namespace, so
+  keep each file's examples self-contained
+
 ### Tutorial Notebooks
 
 - Start simple, build complexity

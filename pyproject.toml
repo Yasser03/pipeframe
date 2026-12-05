@@ -99,7 +99,7 @@ default-groups = ["dev"]
 
 [tool.uv.build-backend]
 module-root = ""
-source-include = ["tests/**", "CHANGELOG.md"]
+source-include = ["tests/**", "skills/**", "CHANGELOG.md"]
 
 # ---------------------------------------------------------------------------
 # Ruff: single tool for linting, import sorting and formatting.

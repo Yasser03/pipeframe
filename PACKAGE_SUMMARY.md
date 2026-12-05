@@ -44,7 +44,7 @@ pipeframe/
 │   │   └── readers.py         # Readers and writers
 │   └── utils/
 │       └── helpers.py         # Pipeline profiling / debugging helpers
-├── tests/                     # 438 tests (pytest + Hypothesis)
+├── tests/                     # 442 tests (pytest + Hypothesis)
 │   ├── test_basic.py          # Core behaviour
 │   ├── test_verbs.py          # Verbs, pipelines, pandas interop, @variables
 │   ├── test_windows.py        # Grouped verbs, aggregates, window and time functions
@@ -61,7 +61,11 @@ pipeframe/
 │   ├── test_security.py       # Known expression-escape attempts
 │   ├── test_compat.py         # pandas 2.0 - 3.x behaviour
 │   ├── test_wrappers.py       # Series / Index / delegation
+│   ├── test_skill.py          # The agent skill is well formed and its examples run
 │   └── test_properties.py     # Property-based tests
+├── skills/pipeframe/          # Agent skill for AI coding agents
+│   ├── SKILL.md               # How to write PipeFrame code: expressions, grouping, joins, large data
+│   └── references/            # verbs.md (every verb), large-data.md (lazy, scans, streaming, sinks)
 ├── examples/                  # Example scripts and notebooks
 ├── docs/API.md                # API reference
 ├── .github/workflows/

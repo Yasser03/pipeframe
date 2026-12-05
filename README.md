@@ -998,6 +998,26 @@ PipeFrame adds minimal overhead while dramatically improving code readability:
 - **[API Reference](docs/API.md)** - Detailed documentation
 - **[Examples](examples/)** - Real-world use cases
 - **[Contributing Guide](CONTRIBUTING.md)** - How to contribute
+- **[Agent skill](skills/pipeframe/SKILL.md)** - Teaches AI coding agents to write correct PipeFrame code
+
+### 🤖 PipeFrame for AI coding agents
+
+[`skills/pipeframe/`](skills/pipeframe/) is an agent skill: a `SKILL.md` that coding
+agents such as Claude Code load when a task involves PipeFrame. It covers the rules
+agents most often get wrong:
+- quoting text inside expressions, and passing values with `@variables`;
+- which verbs keep the grouping;
+- why `if_else()` values are constants;
+- when to reach for scans, streaming and sinks.
+
+Its `references/` folder lists every verb and explains large-data processing in
+detail. Every example in it runs as part of the test suite. To use it with Claude
+Code, copy the folder into your skills directory:
+
+```bash
+mkdir -p ~/.claude/skills && cp -r skills/pipeframe ~/.claude/skills/   # every project
+mkdir -p .claude/skills && cp -r /path/to/pipeframe/skills/pipeframe .claude/skills/   # one project
+```
 
 ---
 
