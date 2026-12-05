@@ -1084,13 +1084,11 @@ If PipeFrame helps your work, please consider giving it a star! ⭐
 - ✅ Rolling joins with a maximum gap: `closest(time >= quoted_at, max_gap='5min')`
 - ✅ Sinks: `sink_parquet()` / `sink_csv()` write results chunk by chunk, with `partition_by=` folders
 - ✅ Filters on grouping columns moved before grouped steps; column pruning for `join_by()` joins
-- ✅ pandas 2.0 - 3.x support
-- ✅ Comprehensive I/O and reshape operations
-
-### v0.4.0 (in progress)
 - ✅ Streaming top-n, `head()` that stops reading, `slice_max()` / `slice_min()`, `distinct()`, and `var` / `std` / `sem` / `prod` combined per chunk
 - ✅ Parquet files of a multi-file scan read in parallel (`threads=`)
 - ✅ Scans as the right table of a join: `left_join(scan_parquet('customers/'), by='id')`, read with pushed filters and columns
+- ✅ pandas 2.0 - 3.x support
+- ✅ Comprehensive I/O and reshape operations
 
 ### Future (v1.0.0)
 - [ ] Alternative backends running lazy plans (Polars, DuckDB)

@@ -5,39 +5,6 @@ All notable changes to PipeFrame will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - Unreleased
-
-### Added
-- **Streaming keeps rows as it reads.** With `collect(streaming=True)`, a step that keeps
-  only some rows runs on the rows it kept so far stacked with each new chunk, so only
-  those are held: `head(n)` (which then stops reading files), `tail(n)`,
-  `arrange(...) >> head(n)`, `slice_max()` / `slice_min()` with `n=` (per group too),
-  `group_by() >> head(n)` and `distinct()`. `.explain(streaming=True)` says which step
-  keeps which rows.
-- **More aggregates combined per chunk.** Streaming summaries now also combine `prod`,
-  `var`, `std` and `sem`; the spreads are combined from each chunk's count, mean and
-  variance, which keeps their precision.
-- **Parallel reads.** The files of a multi-file scan are read in threads while the plan
-  works on those already read: by default Parquet uses as many threads as there are
-  CPUs (at most 8) and CSV one. `scan_csv(..., threads=n)` / `scan_parquet(..., threads=n)`
-  set the number. Results, row order and errors (the first failing file in file order)
-  are the same as reading one file at a time; `.explain()` shows `reads 3 files, 3 at a time`.
-- **Scans as the right table of a join.** Any join takes a scan or another lazy plan as
-  its right table: `lazy(orders) >> left_join(scan_parquet('customers/'), by='customer_id')`.
-  In a lazy plan it is read once, when the join runs (also while the left side streams),
-  with the filters moved onto it - a partitioned folder opens only the partitions they
-  allow - and only the columns the join and later steps use (just the keys for
-  `semi_join()` / `anti_join()`). The planner learns its columns from the file headers
-  or schema, without reading data. Eagerly the lazy table is collected whole.
-
-### Fixed
-- `.iloc`, `.loc` and `.plot` of a PipeFrame Series or DataFrame are no longer wrapped
-  as methods (they are callable, but also indexed or with attributes of their own), so
-  `series.iloc[0]`, `series.loc['x']` and `series.plot.line()` work.
-- An error reading one file of a multi-file scan names the file (pandas 2.x and CSV
-  errors did not), and a damaged Parquet file raises a `PipeFrameIOError` when
-  streaming too, as it does without streaming.
-
 ## [0.3.0] - Unreleased
 
 ### ⚠️ Breaking changes
@@ -180,15 +147,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them at the start of the plan leave out the files they rule out without opening
   them: `.explain()` shows "reads 1 of 3 files". pandas' own `read_parquet` on such a
   folder fails when a partition value is missing; a scan reads it as a missing value.
+  The files are read in threads while the plan works on those already read: by
+  default Parquet uses as many threads as there are CPUs (at most 8) and CSV one, and
+  `threads=n` sets the number. Results, row order and errors (the first failing file in
+  file order, named in the message) are the same as reading one file at a time.
 - **Streaming `collect(streaming=True, chunk_size=100_000)`** for scans of files larger
   than memory. Filters, row-wise `define`s, `select`s of names and left, inner, semi and
-  anti joins at the start of the plan run on each chunk. A `summarize` of `n()`,
-  `count()`, `sum`, `mean`, `min`, `max`, `first`, `last`, `any` or `all` (grouped or
-  not) or a `count()` right after them is computed per chunk and the partial results
-  combined, so only one row per group is kept. The result is the same as without
-  streaming (sums of decimals may differ in the last digits). `.explain(streaming=True)`
-  shows how a plan streams. `read_csv(..., chunksize=n)` returns an iterator of
-  DataFrames.
+  anti joins at the start of the plan run on each chunk. Right after them:
+  - a `summarize` of `n()`, `count()`, `sum`, `mean`, `min`, `max`, `first`, `last`,
+    `any`, `all`, `prod`, `var`, `std` or `sem` (grouped or not) or a `count()` is
+    computed per chunk and the partial results combined, so only one row per group is
+    kept (`var`, `std` and `sem` from each chunk's count, mean and variance, which
+    keeps their precision);
+  - a step that keeps only some rows runs on the rows it kept so far stacked with each
+    new chunk, so only those are held: `head(n)` (which then stops reading files),
+    `tail(n)`, `arrange(...) >> head(n)`, `slice_max()` / `slice_min()` with `n=` (per
+    group too), `group_by() >> head(n)` and `distinct()`.
+
+  The result is the same as without streaming (sums of decimals may differ in the last
+  digits). `.explain(streaming=True)` shows how a plan streams.
+  `read_csv(..., chunksize=n)` returns an iterator of DataFrames.
 - **Sinks: `sink_parquet(path)` / `sink_csv(path)`** end a pipeline by writing its
   result (also as `LazyFrame.sink_parquet()` / `.sink_csv()`). After a scan whose
   steps all run chunk by chunk, each chunk is written as soon as it is ready (a row
@@ -201,6 +179,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   complete, and nothing is left behind when the pipeline fails. Options go to
   `pyarrow.parquet.ParquetWriter` or `DataFrame.to_csv` (gzip and other compressions
   are inferred from the name).
+- **Scans as the right table of a join.** Any join takes a scan or another lazy plan as
+  its right table: `lazy(orders) >> left_join(scan_parquet('customers/'), by='customer_id')`.
+  In a lazy plan it is read once, when the join runs (also while the left side streams),
+  with the filters moved onto it - a partitioned folder opens only the partitions they
+  allow - and only the columns the join and later steps use (just the keys for
+  `semi_join()` / `anti_join()`). The planner learns its columns from the file headers
+  or schema, without reading data. Eagerly the lazy table is collected whole.
 - **Rolling joins with a maximum gap**:
   `join_by('ticker', "closest(time >= quoted_at, max_gap='5min')")` drops the nearest
   match when it is further away than the gap (a number for numeric columns).
@@ -278,6 +263,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument) and warned on pandas 2. `use_nullable_dtypes=True` now asks for
   `dtype_backend="numpy_nullable"`, and `engine="auto"` (deprecated in pandas 3.1) is
   no longer passed on.
+- `.iloc`, `.loc` and `.plot` of a PipeFrame Series or DataFrame were wrapped as methods
+  (they are callable, but also indexed or with attributes of their own), so
+  `series.iloc[0]`, `series.loc['x']` and `series.plot.line()` failed.
 
 ### Changed
 - Project management moved to **uv**:
@@ -420,8 +408,7 @@ For questions, issues, or suggestions:
 
 ---
 
-[0.4.0]: https://github.com/Yasser03/pipeframe/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/Yasser03/pipeframe/compare/v0.2.1...v0.3.0
+[0.3.0]: https://github.com/Yasser03/pipeframe/compare/v0.2.1...HEAD
 [0.2.1]: https://github.com/Yasser03/pipeframe/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Yasser03/pipeframe/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Yasser03/pipeframe/releases/tag/v0.1.0
