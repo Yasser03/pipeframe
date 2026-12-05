@@ -2,6 +2,7 @@
 
 import io
 import os
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -43,10 +44,10 @@ def roundtrip(frame) -> pd.DataFrame:
 
 
 def files_in(folder) -> list[str]:
-    """Every file under ``folder``, hidden ones included, relative to it."""
+    """Every file under ``folder``, hidden ones included, relative to it, with ``/``."""
     found = []
     for root, _, names in os.walk(folder):
-        found += [os.path.relpath(os.path.join(root, name), folder) for name in names]
+        found += [Path(root, name).relative_to(folder).as_posix() for name in names]
     return sorted(found)
 
 
